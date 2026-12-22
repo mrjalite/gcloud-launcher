@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
+internal fun normalizeSortIndex(index: Int): Int = index.coerceIn(0, 2)
+
 object Prefs {
     private fun sp(c: Context): SharedPreferences =
         c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
@@ -50,7 +52,7 @@ object Prefs {
     fun showCloud(c: Context) = sp(c).getBoolean("cloud", true)
     fun setShowCloud(c: Context, v: Boolean) = sp(c).edit().putBoolean("cloud", v).apply()
 
-    fun sort(c: Context) = sp(c).getInt("sort", 0) // 0 A-Z, 1 Z-A, 2 recent install
+    fun sort(c: Context) = normalizeSortIndex(sp(c).getInt("sort", 0)) // 0 A-Z, 1 Z-A, 2 recent install
     fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", v).apply()
 
     fun wallpaperIdx(c: Context) = sp(c).getInt("wallpaper", 0)
