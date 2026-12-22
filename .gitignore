@@ -1,0 +1,18 @@
+# Build output / local machine files — never commit these
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+local.properties
+.gradle/
+build/
+app/build/
+build-manual/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Built-in music WAVs are generated (see tools/generate_music.py).
+# They are left out of the text-only source push; regenerate before building.
+app/src/main/res/raw/*.wav

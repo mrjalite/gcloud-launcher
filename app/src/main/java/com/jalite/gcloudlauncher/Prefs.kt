@@ -1,0 +1,126 @@
+package com.jalite.gcloudlauncher
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+
+object Prefs {
+    private fun sp(c: Context): SharedPreferences =
+        c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+
+    val ACCENTS = listOf(
+        "Xbox Green" to 0xFF107C10.toInt(),
+        "Xbox Bright" to 0xFF52B043.toInt(),
+        "Blue" to 0xFF0078D4.toInt(),
+        "Purple" to 0xFF7B2CBF.toInt(),
+        "Red" to 0xFFE81123.toInt(),
+        "Orange" to 0xFFFF8C00.toInt(),
+        "Gold" to 0xFFFFB900.toInt(),
+        "White" to 0xFFFFFFFF.toInt()
+    )
+
+    // Built-in wallpapers: name -> gradient colors (top, bottom)
+    val WALLPAPERS = listOf(
+        "Xbox Black/Green" to intArrayOf(0xFF000000.toInt(), 0xFF0B3D0B.toInt()),
+        "Midnight Green" to intArrayOf(0xFF021207.toInt(), 0xFF107C10.toInt()),
+        "Pure Black" to intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt()),
+        "Charcoal" to intArrayOf(0xFF1A1A1A.toInt(), 0xFF000000.toInt()),
+        "Deep Blue" to intArrayOf(0xFF000B1E.toInt(), 0xFF003A6B.toInt()),
+        "Purple Haze" to intArrayOf(0xFF12001F.toInt(), 0xFF3D0A5E.toInt()),
+        "Crimson" to intArrayOf(0xFF1A0003.toInt(), 0xFF5E0A12.toInt()),
+        "Sunset" to intArrayOf(0xFF1A0B00.toInt(), 0xFF7A2E00.toInt())
+    )
+
+    var accentIndex: Int
+        get() = 0
+        set(_) {}
+    fun accent(c: Context): Int =
+        ACCENTS[sp(c).getInt("accent", 0).coerceIn(0, ACCENTS.lastIndex)].second
+    fun setAccent(c: Context, i: Int) = sp(c).edit().putInt("accent", i).apply()
+    fun accentIdx(c: Context) = sp(c).getInt("accent", 0)
+
+    fun columns(c: Context) = sp(c).getInt("columns", 6).coerceIn(3, 10)
+    fun setColumns(c: Context, v: Int) = sp(c).edit().putInt("columns", v).apply()
+
+    fun tileSize(c: Context) = sp(c).getInt("tile", 1).coerceIn(0, 2) // 0 small 1 med 2 large
+    fun setTileSize(c: Context, v: Int) = sp(c).edit().putInt("tile", v).apply()
+
+    fun showCloud(c: Context) = sp(c).getBoolean("cloud", true)
+    fun setShowCloud(c: Context, v: Boolean) = sp(c).edit().putBoolean("cloud", v).apply()
+
+    fun sort(c: Context) = sp(c).getInt("sort", 0) // 0 A-Z, 1 Z-A, 2 recent install
+    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", v).apply()
+
+    fun wallpaperIdx(c: Context) = sp(c).getInt("wallpaper", 0)
+    fun setWallpaperIdx(c: Context, v: Int) =
+        sp(c).edit().putInt("wallpaper", v).putBoolean("custom_wall", false).apply()
+
+    fun useCustomWallpaper(c: Context) = sp(c).getBoolean("custom_wall", false)
+    fun setUseCustomWallpaper(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("custom_wall", v).apply()
+
+    fun dim(c: Context) = sp(c).getInt("dim", 35).coerceIn(0, 90) // percent black overlay
+    fun setDim(c: Context, v: Int) = sp(c).edit().putInt("dim", v).apply()
+
+    fun hidden(c: Context): MutableSet<String> =
+        HashSet(sp(c).getStringSet("hidden", emptySet()) ?: emptySet())
+    fun setHidden(c: Context, s: Set<String>) =
+        sp(c).edit().putStringSet("hidden", s).apply()
+
+    fun wallpaperDrawable(c: Context): Drawable {
+        val colors = WALLPAPERS[wallpaperIdx(c).coerceIn(0, WALLPAPERS.lastIndex)].second
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors)
+    }
+
+    fun dimColor(c: Context): Int =
+        Color.argb((dim(c) * 255 / 100), 0, 0, 0)
+}
+
+// --- Music & theme presets (appended) ---
+object MusicPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    fun enabled(c: Context) = sp(c).getBoolean("music_on", true)
+    fun setEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("music_on", v).apply()
+    fun volume(c: Context) = sp(c).getInt("music_vol", 50).coerceIn(0, 100)
+    fun setVolume(c: Context, v: Int) = sp(c).edit().putInt("music_vol", v).apply()
+    fun track(c: Context) = sp(c).getInt("music_track", 0).coerceIn(0, 2)
+    fun setTrack(c: Context, v: Int) =
+        sp(c).edit().putInt("music_track", v).putBoolean("music_custom", false).apply()
+    fun useCustom(c: Context) = sp(c).getBoolean("music_custom", false)
+    fun setUseCustom(c: Context, v: Boolean) = sp(c).edit().putBoolean("music_custom", v).apply()
+    val TRACK_NAMES = listOf("Xbox Ambience", "Midnight Drive", "Neon Pulse")
+    val TRACK_RES = listOf("track_xbox", "track_midnight", "track_neon")
+}
+
+data class ThemePreset(val name: String, val accentIdx: Int, val wallpaperIdx: Int)
+
+object Themes {
+    // accentIdx into Prefs.ACCENTS, wallpaperIdx into Prefs.WALLPAPERS
+    val PRESETS = listOf(
+        ThemePreset("Xbox Green", 0, 0),
+        ThemePreset("Midnight", 2, 4),
+        ThemePreset("Neon", 3, 5),
+        ThemePreset("Crimson", 4, 6),
+        ThemePreset("Gold Rush", 6, 7),
+        ThemePreset("Mono", 7, 2)
+    )
+    fun apply(c: Context, i: Int) {
+        val p = PRESETS[i.coerceIn(0, PRESETS.lastIndex)]
+        Prefs.setAccent(c, p.accentIdx)
+        Prefs.setWallpaperIdx(c, p.wallpaperIdx)
+    }
+}
+
+// --- Screen filters / FSR-style sharpening (launcher visuals only) ---
+object FilterPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    val NAMES = listOf("None", "Vivid", "Warm", "Cool", "Grayscale", "CRT / Scanlines", "Sharpen (FSR-style)")
+    fun filter(c: Context) = sp(c).getInt("filter", 0).coerceIn(0, NAMES.lastIndex)
+    fun setFilter(c: Context, v: Int) = sp(c).edit().putInt("filter", v).apply()
+    fun sharpen(c: Context) = sp(c).getInt("sharpen", 40).coerceIn(0, 100)
+    fun setSharpen(c: Context, v: Int) = sp(c).edit().putInt("sharpen", v).apply()
+    fun renderScale(c: Context) = sp(c).getInt("render_scale", 100).coerceIn(80, 120)
+    fun setRenderScale(c: Context, v: Int) = sp(c).edit().putInt("render_scale", v).apply()
+}
