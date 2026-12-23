@@ -61,6 +61,27 @@ class SettingsActivity : Activity() {
         })
     }
 
+    private fun slider(label: String, value: Int, max: Int, onChange: (Int) -> Unit) {
+        container.addView(TextView(this).apply {
+            text = "$label: $value%"
+            textSize = 16f; setTextColor(Color.WHITE)
+            setPadding(0, dp(8), 0, 0)
+        })
+        container.addView(SeekBar(this).apply {
+            this.max = max
+            progress = value
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(-1, dp(48))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) onChange(p)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { rebuild() }
+            })
+        })
+    }
+
     private fun rebuild() {
         container.removeAllViews()
         container.addView(TextView(this).apply {
@@ -79,6 +100,17 @@ class SettingsActivity : Activity() {
         }
 
         header("Layout")
+        rowButton("Home layout: ${Prefs.HOME_LAYOUTS[Prefs.homeLayout(this)]}   (tap to change)") {
+            Prefs.setHomeLayout(this, (Prefs.homeLayout(this) + 1) % Prefs.HOME_LAYOUTS.size)
+            rebuild()
+        }
+        container.addView(TextView(this).apply {
+            text = "Normal = Series X home. Compact = smaller tiles, extra column. " +
+                "Showcase = smaller translucent tiles, no section labels, big hero " +
+                "spacing — maximum wallpaper visible. D-pad works the same in all three."
+            textSize = 14f; setTextColor(0xFFBBBBBB.toInt())
+            setPadding(0, 0, 0, dp(8))
+        })
         rowButton("Screen size: ${Prefs.SCREEN_SIZES[Prefs.screenSize(this)]}   (tap to change)") {
             Prefs.setScreenSize(this, (Prefs.screenSize(this) + 1) % Prefs.SCREEN_SIZES.size)
             rebuild()
@@ -100,12 +132,55 @@ class SettingsActivity : Activity() {
         }
 
         header("Wallpaper")
-        val wallName = if (Prefs.useCustomWallpaper(this)) "Custom photo"
-            else Prefs.WALLPAPERS[Prefs.wallpaperIdx(this).coerceIn(0, Prefs.WALLPAPERS.lastIndex)].first
-        rowButton("Wallpaper: $wallName   (tap for next built-in)") {
-            val next = (Prefs.wallpaperIdx(this) + 1) % Prefs.WALLPAPERS.size
-            Prefs.setWallpaperIdx(this, next); rebuild()
+        rowButton("Wallpaper type: ${Prefs.WALLPAPER_TYPES[Prefs.wallpaperType(this)]}   (tap to change)") {
+            Prefs.setWallpaperType(this,
+                (Prefs.wallpaperType(this) + 1) % Prefs.WALLPAPER_TYPES.size)
+            rebuild()
         }
+        when (Prefs.wallpaperType(this)) {
+            1 -> {
+                rowButton("Dynamic style: ${Prefs.DYNAMIC_STYLES[Prefs.dynamicStyle(this)]}   (tap to change)") {
+                    Prefs.setDynamicStyle(this,
+                        (Prefs.dynamicStyle(this) + 1) % Prefs.DYNAMIC_STYLES.size)
+                    rebuild()
+                }
+                slider("Animation speed", Prefs.dynamicSpeed(this), 100) {
+                    Prefs.setDynamicSpeed(this, it)
+                }
+                slider("Intensity / density", Prefs.dynamicIntensity(this), 100) {
+                    Prefs.setDynamicIntensity(this, it)
+                }
+            }
+            2 -> {
+                container.addView(TextView(this).apply {
+                    text = "Animates your custom/downloaded wallpaper image " +
+                        "(or the built-in gradient if none is set)."
+                    textSize = 14f; setTextColor(0xFFBBBBBB.toInt())
+                    setPadding(0, 0, 0, dp(8))
+                })
+                rowButton("Image effect: ${Prefs.IMAGE_EFFECTS[Prefs.imageEffect(this)]}   (tap to change)") {
+                    Prefs.setImageEffect(this,
+                        (Prefs.imageEffect(this) + 1) % Prefs.IMAGE_EFFECTS.size)
+                    rebuild()
+                }
+                slider("Effect speed", Prefs.dynamicSpeed(this), 100) {
+                    Prefs.setDynamicSpeed(this, it)
+                }
+                slider("Effect intensity", Prefs.dynamicIntensity(this), 100) {
+                    Prefs.setDynamicIntensity(this, it)
+                }
+            }
+        }
+        val wallName = if (Prefs.useCustomWallpaper(this)) "Custom/downloaded photo"
+            else Prefs.WALLPAPERS[Prefs.wallpaperIdx(this).coerceIn(0, Prefs.WALLPAPERS.lastIndex)].first
+        rowButton("Wallpaper image: $wallName   (tap for next built-in)") {
+            val next = (Prefs.wallpaperIdx(this) + 1) % Prefs.WALLPAPERS.size
+            Prefs.setWallpaperIdx(this, next)
+            if (Prefs.wallpaperType(this) == 1) Prefs.setWallpaperType(this, 0)
+            rebuild()
+        }
+        rowButton("Get wallpapers from Xbox.com…") { showXboxWallpapers() }
+        rowButton("Download wallpaper from URL…") { showDownloadDialog() }
         rowButton("Pick a custom wallpaper photo…") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -258,6 +333,117 @@ class SettingsActivity : Activity() {
         }
     }
 
+    // Official Xbox wallpapers page in the browser. No scraping / fake
+    // catalog: Joseph picks an image there, then either downloads the file
+    // and uses the photo picker, or copies the image link and uses
+    // "Download wallpaper from URL" below.
+    private fun showXboxWallpapers() {
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Xbox.com wallpapers")
+            .setMessage("This opens the official Xbox wallpapers page " +
+                "(xbox.com/wallpapers) in your browser.\n\n" +
+                "Pick a wallpaper and a size (Wide 2560×1440 looks best), then:\n" +
+                "• Long-press the image and copy its link, come back here, and " +
+                "use \"Download wallpaper from URL\", or\n" +
+                "• Save the image file and use \"Pick a custom wallpaper photo\".\n\n" +
+                "Tip: set Wallpaper type to \"Dynamic image\" afterwards to " +
+                "animate it with Ken Burns, particles, or a glow pulse.")
+            .setPositiveButton("Open Xbox.com") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://www.xbox.com/wallpapers")))
+                } catch (e: Exception) {
+                    Toast.makeText(this, "No browser available", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showDownloadDialog() {
+        val input = EditText(this).apply {
+            hint = "https://…/wallpaper.jpg"
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF888888.toInt())
+            isFocusable = true
+            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Download wallpaper from URL")
+            .setMessage("Paste a direct image link (jpg/png/webp), e.g. one " +
+                "copied from xbox.com/wallpapers.")
+            .setView(input)
+            .setPositiveButton("Download") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.startsWith("http://") || url.startsWith("https://"))
+                    downloadWallpaper(url)
+                else Toast.makeText(this,
+                    "That doesn't look like an http(s) image link",
+                    Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun downloadWallpaper(url: String) {
+        Toast.makeText(this, "Downloading wallpaper…", Toast.LENGTH_SHORT).show()
+        Thread {
+            var error: String? = null
+            try {
+                val conn = java.net.URL(url).openConnection()
+                    as java.net.HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15000; conn.readTimeout = 30000
+                conn.setRequestProperty("User-Agent", "JaliteLauncher")
+                if (conn.responseCode !in 200..299)
+                    throw Exception("HTTP ${conn.responseCode}")
+                val tmp = File(filesDir, "wallpaper.tmp")
+                var total = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmp).use { out ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > 25L * 1024 * 1024)
+                                throw Exception("Image is larger than 25 MB")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                // Validate it's really a decodable image before replacing.
+                val opts = android.graphics.BitmapFactory.Options()
+                    .apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(tmp.absolutePath, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+                    tmp.delete()
+                    throw Exception("That link isn't a readable image")
+                }
+                val dest = File(filesDir, "wallpaper.img")
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true); tmp.delete()
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "download failed"
+            }
+            runOnUiThread {
+                if (error == null) {
+                    Prefs.setUseCustomWallpaper(this, true)
+                    if (Prefs.wallpaperType(this) == 1)
+                        Prefs.setWallpaperType(this, 0)
+                    Toast.makeText(this,
+                        "Wallpaper downloaded and set", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this,
+                        "Couldn't download wallpaper: $error",
+                        Toast.LENGTH_LONG).show()
+                }
+                rebuild()
+            }
+        }.start()
+    }
+
     // Check GitHub releases for a newer Jalite Launcher (background thread).
     private fun checkForUpdates() {
         Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
@@ -367,6 +553,7 @@ class SettingsActivity : Activity() {
                     FileOutputStream(out).use { input.copyTo(it) }
                 }
                 Prefs.setUseCustomWallpaper(this, true)
+                if (Prefs.wallpaperType(this) == 1) Prefs.setWallpaperType(this, 0)
                 Toast.makeText(this, "Wallpaper set", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(this, "Couldn't load that image", Toast.LENGTH_SHORT).show()

@@ -69,6 +69,41 @@ object Prefs {
     fun dim(c: Context) = sp(c).getInt("dim", 35).coerceIn(0, 90) // percent black overlay
     fun setDim(c: Context, v: Int) = sp(c).edit().putInt("dim", v).apply()
 
+    // v1.4 dynamic wallpapers.
+    // Type: 0=Static, 1=Dynamic (animated), 2=Dynamic image (effect over image)
+    val WALLPAPER_TYPES = listOf("Static", "Dynamic", "Dynamic image")
+    fun wallpaperType(c: Context) = sp(c).getInt("wall_type", 0).coerceIn(0, 2)
+    fun setWallpaperType(c: Context, v: Int) =
+        sp(c).edit().putInt("wall_type", v.coerceIn(0, 2)).apply()
+
+    val DYNAMIC_STYLES = listOf(
+        "Xbox Particle Flow", "Gradient Waves", "Glowing Rings",
+        "Starfield", "Neon Grid")
+    fun dynamicStyle(c: Context) =
+        sp(c).getInt("dyn_style", 0).coerceIn(0, DYNAMIC_STYLES.lastIndex)
+    fun setDynamicStyle(c: Context, v: Int) =
+        sp(c).edit().putInt("dyn_style", v.coerceIn(0, DYNAMIC_STYLES.lastIndex)).apply()
+
+    // Effect over a static/downloaded image: 0=Ken Burns, 1=Particles, 2=Glow pulse
+    val IMAGE_EFFECTS = listOf("Ken Burns pan/zoom", "Particle overlay", "Glow pulse overlay")
+    fun imageEffect(c: Context) =
+        sp(c).getInt("dyn_effect", 0).coerceIn(0, IMAGE_EFFECTS.lastIndex)
+    fun setImageEffect(c: Context, v: Int) =
+        sp(c).edit().putInt("dyn_effect", v.coerceIn(0, IMAGE_EFFECTS.lastIndex)).apply()
+
+    fun dynamicSpeed(c: Context) = sp(c).getInt("dyn_speed", 40).coerceIn(0, 100)
+    fun setDynamicSpeed(c: Context, v: Int) =
+        sp(c).edit().putInt("dyn_speed", v.coerceIn(0, 100)).apply()
+    fun dynamicIntensity(c: Context) = sp(c).getInt("dyn_intensity", 50).coerceIn(0, 100)
+    fun setDynamicIntensity(c: Context, v: Int) =
+        sp(c).edit().putInt("dyn_intensity", v.coerceIn(0, 100)).apply()
+
+    // v1.4 home layout: 0=Normal, 1=Compact, 2=Showcase (more wallpaper visible)
+    val HOME_LAYOUTS = listOf("Normal", "Compact", "Showcase")
+    fun homeLayout(c: Context) = sp(c).getInt("home_layout", 0).coerceIn(0, 2)
+    fun setHomeLayout(c: Context, v: Int) =
+        sp(c).edit().putInt("home_layout", v.coerceIn(0, 2)).apply()
+
     fun hidden(c: Context): MutableSet<String> =
         HashSet(sp(c).getStringSet("hidden", emptySet()) ?: emptySet())
     fun setHidden(c: Context, s: Set<String>) =
@@ -115,6 +150,7 @@ object Themes {
         val p = PRESETS[i.coerceIn(0, PRESETS.lastIndex)]
         Prefs.setAccent(c, p.accentIdx)
         Prefs.setWallpaperIdx(c, p.wallpaperIdx)
+        Prefs.setWallpaperType(c, 0) // preset wallpaper is static; show it
     }
 }
 

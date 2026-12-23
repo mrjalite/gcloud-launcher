@@ -134,3 +134,25 @@ Settings → "Screen filter & FSR-style sharpening (launcher only)":
 ## v1.3
 - Xbox Series X style home: profile/gamertag header, large hero tile
   ("Jump back in"), cover-tile rows, green selection ring.
+
+## v1.4 — dynamic wallpapers, Xbox downloads, layout modes
+- **Dynamic wallpapers** (Settings → Wallpaper → Wallpaper type):
+  - *Static* — built-in gradient or custom/downloaded photo (as before).
+  - *Dynamic* — animated background behind the home UI, ~30fps cap,
+    pauses when you leave the launcher. Styles: Xbox Particle Flow,
+    Gradient Waves, Glowing Rings, Starfield, Neon Grid. Colors follow
+    your accent color. Speed + intensity/density sliders; dim still applies.
+  - *Dynamic image* — animates your custom/downloaded wallpaper (or the
+    built-in gradient): Ken Burns slow pan/zoom, Particle overlay, or
+    Glow pulse overlay, with speed + intensity sliders.
+- **Get wallpapers from Xbox.com** (Settings → Wallpaper): opens the
+  official https://www.xbox.com/wallpapers page in your browser (no
+  scraping/fake catalog). Long-press an image there to copy its link, then
+  **Download wallpaper from URL** pastes it in — the image downloads in the
+  background (25 MB cap, validated as a real image), saves inside the app,
+  and becomes your wallpaper. Or save the file and use the photo picker.
+- **Home layout** (Settings → Layout): *Normal* (Series X home),
+  *Compact* (smaller tiles, extra column), *Showcase* (smaller translucent
+  tiles, hidden section labels, big hero spacing — maximum wallpaper
+  visible). D-pad navigation is identical in all three; all apps remain
+  reachable by scrolling.

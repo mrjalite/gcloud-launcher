@@ -59,6 +59,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     lateinit var wallpaperView: ImageView
+    lateinit var dynamicView: DynamicWallpaperView
     private lateinit var dimView: View
     lateinit var scanlineView: View
     lateinit var columnView: LinearLayout
@@ -110,10 +111,12 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         try { unregisterReceiver(batteryReceiver) } catch (e: Exception) {}
+        if (::dynamicView.isInitialized) dynamicView.stop()
         player?.let { if (it.isPlaying) it.pause() }
     }
 
     override fun onDestroy() {
+        if (::dynamicView.isInitialized) dynamicView.stop()
         stopMusic(); timer.cancel(); super.onDestroy()
     }
 
@@ -148,13 +151,17 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = FrameLayout.LayoutParams(-1, -1)
         }
+        dynamicView = DynamicWallpaperView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(-1, -1)
+            visibility = View.GONE
+        }
         dimView = View(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }
         scanlineView = View(this).apply {
             layoutParams = FrameLayout.LayoutParams(-1, -1)
             visibility = View.GONE
             isFocusable = false
         }
-        root.addView(wallpaperView); root.addView(dimView)
+        root.addView(wallpaperView); root.addView(dynamicView); root.addView(dimView)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -310,15 +317,56 @@ class MainActivity : Activity() {
         columnView.requestLayout()
     }
 
+    // Decode big downloaded wallpapers downsampled so a huge image
+    // (e.g. 8K from xbox.com) can't OOM the launcher.
+    private fun decodeSampled(file: File, maxWidth: Int): android.graphics.Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= maxWidth) sample *= 2
+            BitmapFactory.decodeFile(file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (e: Exception) { null }
+    }
+
     private fun refresh() {
         applyScreenSize()
+        // v1.4 home layout: Showcase gets wider side margins so more
+        // wallpaper shows around the tiles.
+        val sidePad = when (Prefs.homeLayout(this)) { 2 -> dp(64); 1 -> dp(28); else -> dp(36) }
+        columnView.setPadding(sidePad, dp(20), sidePad, dp(16))
         val custom = File(filesDir, "wallpaper.img")
-        if (Prefs.useCustomWallpaper(this) && custom.exists()) {
-            val bmp = BitmapFactory.decodeFile(custom.absolutePath)
-            wallpaperView.setImageDrawable(
-                if (bmp != null) BitmapDrawable(resources, bmp)
-                else Prefs.wallpaperDrawable(this))
-        } else wallpaperView.setImageDrawable(Prefs.wallpaperDrawable(this))
+        val customBmp = if (Prefs.useCustomWallpaper(this) && custom.exists())
+            decodeSampled(custom, 2560) else null
+        when (Prefs.wallpaperType(this)) {
+            1 -> { // Dynamic animated background
+                wallpaperView.visibility = View.GONE
+                dynamicView.visibility = View.VISIBLE
+                dynamicView.configureAnimated(
+                    Prefs.dynamicStyle(this), Prefs.accent(this),
+                    Prefs.dynamicSpeed(this), Prefs.dynamicIntensity(this))
+                dynamicView.start()
+            }
+            2 -> { // Dynamic effect over custom/downloaded image (or gradient)
+                wallpaperView.visibility = View.GONE
+                dynamicView.visibility = View.VISIBLE
+                val colors = Prefs.WALLPAPERS[
+                    Prefs.wallpaperIdx(this).coerceIn(0, Prefs.WALLPAPERS.lastIndex)].second
+                dynamicView.configureImageEffect(
+                    Prefs.imageEffect(this), customBmp, colors, Prefs.accent(this),
+                    Prefs.dynamicSpeed(this), Prefs.dynamicIntensity(this))
+                dynamicView.start()
+            }
+            else -> { // Static (built-in gradient or custom/downloaded photo)
+                dynamicView.stop()
+                dynamicView.visibility = View.GONE
+                wallpaperView.visibility = View.VISIBLE
+                wallpaperView.setImageDrawable(
+                    if (customBmp != null) BitmapDrawable(resources, customBmp)
+                    else Prefs.wallpaperDrawable(this))
+            }
+        }
         dimView.setBackgroundColor(Prefs.dimColor(this))
         applyFilter()
         updateSettingsButton()
@@ -359,21 +407,27 @@ class MainActivity : Activity() {
     }
 
     private fun addHero(items: List<Entry>) {
+        val layout = Prefs.homeLayout(this)
+        val sidePad = when (layout) { 2 -> dp(64); 1 -> dp(28); else -> dp(36) }
         val avail = (if (contentWidthPx > 0) contentWidthPx
-            else resources.displayMetrics.widthPixels) - dp(72)
-        val spacing = dp(14)
+            else resources.displayMetrics.widthPixels) - sidePad * 2
+        val spacing = when (layout) { 2 -> dp(22); 1 -> dp(10); else -> dp(14) }
+        val heroH = when (layout) { 2 -> dp(300); 1 -> dp(195); else -> dp(235) }
         val heroW = (avail * 0.52f).toInt()
         val sideW = ((avail - heroW - spacing * 2) / 2).coerceAtLeast(dp(90))
         val rowLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(10), 0, spacing)
+            // Showcase: big breathing room around the hero so the
+            // wallpaper is the star; Compact squeezes it down.
+            setPadding(0, when (layout) { 2 -> dp(44); 1 -> dp(4); else -> dp(10) },
+                0, if (layout == 2) dp(40) else spacing)
         }
         val refs = mutableListOf<TileRef>()
         items.forEachIndexed { i, e ->
             val tile = if (i == 0) makeHeroTile(e) else makeTile(e, sideW)
             tile.layoutParams = LinearLayout.LayoutParams(
-                if (i == 0) heroW else sideW, dp(235)).apply {
+                if (i == 0) heroW else sideW, heroH).apply {
                 if (i > 0) leftMargin = spacing
             }
             rowLayout.addView(tile)
@@ -408,6 +462,8 @@ class MainActivity : Activity() {
             if (bmp != null) tile.addView(ImageView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(-1, -1)
                 scaleType = ImageView.ScaleType.CENTER_CROP
+                alpha = when (Prefs.homeLayout(this@MainActivity)) {
+                    2 -> 0.85f; 1 -> 0.94f; else -> 1f }
                 setImageBitmap(bmp)
             })
         } else if (e.icon != null) {
@@ -456,23 +512,32 @@ class MainActivity : Activity() {
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        section.addView(TextView(this).apply {
-            text = name; textSize = 17f; setTextColor(Color.WHITE)
+        val layout = Prefs.homeLayout(this)
+        if (layout != 2) section.addView(TextView(this).apply {
+            // Showcase hides section labels for a cleaner wallpaper view.
+            text = name; textSize = if (layout == 1) 15f else 17f
+            setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             letterSpacing = 0.08f
-            setPadding(dp(2), dp(16), 0, dp(10))
+            setPadding(dp(2), if (layout == 1) dp(10) else dp(16), 0, dp(10))
         })
-        val cols = Prefs.columns(this)
-        val spacing = dp(14)
+        // Compact packs one extra column; Showcase keeps columns but
+        // smaller tiles + wider gaps so fewer rows fill the screen.
+        val cols = if (layout == 1) minOf(10, Prefs.columns(this) + 1)
+            else Prefs.columns(this)
+        val spacing = when (layout) { 2 -> dp(24); 1 -> dp(10); else -> dp(14) }
+        val sidePad = when (layout) { 2 -> dp(64); 1 -> dp(28); else -> dp(36) }
         val avail = (if (contentWidthPx > 0) contentWidthPx
-            else resources.displayMetrics.widthPixels) - dp(72)
+            else resources.displayMetrics.widthPixels) - sidePad * 2
         // Cap tile width so low column counts can't make giant zoomed tiles
-        val tileW = minOf((avail - spacing * (cols - 1)) / cols, dp(200))
+        val tileCap = when (layout) { 2 -> dp(155); 1 -> dp(150); else -> dp(200) }
+        val tileW = minOf((avail - spacing * (cols - 1)) / cols, tileCap)
         items.chunked(cols).forEach { chunk ->
             val rowLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, 0, 0, spacing)
+                setPadding(0, if (layout == 2) dp(10) else 0, 0,
+                    if (layout == 2) dp(30) else spacing)
             }
             val refs = mutableListOf<TileRef>()
             chunk.forEachIndexed { i, e ->
@@ -800,6 +865,8 @@ class MainActivity : Activity() {
             if (bmp != null) tile.addView(ImageView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(-1, -1)
                 scaleType = ImageView.ScaleType.CENTER_CROP
+                alpha = when (Prefs.homeLayout(this@MainActivity)) {
+                    2 -> 0.85f; 1 -> 0.94f; else -> 1f }
                 setImageBitmap(bmp)
             })
         } else {
@@ -893,7 +960,12 @@ class MainActivity : Activity() {
                     Color.HSVToColor(floatArrayOf((hue + 40f) % 360f, 0.8f, 0.10f)))
             }
         }
-        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+        // Compact/Showcase: translucent tile backs so wallpaper shows through.
+        val alpha = when (Prefs.homeLayout(this)) { 2 -> 175; 1 -> 225; else -> 255 }
+        val tinted = IntArray(colors.size) { i ->
+            (alpha shl 24) or (colors[i] and 0x00FFFFFF)
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, tinted).apply {
             shape = GradientDrawable.RECTANGLE; cornerRadius = dp(10).toFloat()
         }
     }
@@ -939,12 +1011,17 @@ private fun MainActivity.applyFilter() {
     val colorFilter = ColorMatrixColorFilter(matrix)
     // Filter applies to the wallpaper only in v1.2.1 — never to the whole
     // UI column (that plus render scale made the screen look zoomed).
+    // v1.4: target whichever background is showing (static or dynamic).
+    val bg: View = if (dynamicView.visibility == View.VISIBLE) dynamicView else wallpaperView
+    val other: View = if (bg === dynamicView) wallpaperView else dynamicView
+    if (Build.VERSION.SDK_INT >= 31) other.setRenderEffect(null)
+    if (bg === wallpaperView) wallpaperView.colorFilter = null
     if (Build.VERSION.SDK_INT >= 31 && f != 0) {
-        wallpaperView.setRenderEffect(RenderEffect.createColorFilterEffect(colorFilter))
-        wallpaperView.colorFilter = null
+        bg.setRenderEffect(RenderEffect.createColorFilterEffect(colorFilter))
     } else {
-        if (Build.VERSION.SDK_INT >= 31) wallpaperView.setRenderEffect(null)
-        wallpaperView.colorFilter = if (f == 0) null else colorFilter
+        if (Build.VERSION.SDK_INT >= 31) bg.setRenderEffect(null)
+        if (bg === wallpaperView)
+            wallpaperView.colorFilter = if (f == 0) null else colorFilter
     }
     if (Build.VERSION.SDK_INT >= 31) columnView.setRenderEffect(null)
     columnView.scaleX = 1f
