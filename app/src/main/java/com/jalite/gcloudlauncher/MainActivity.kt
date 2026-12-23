@@ -1,26 +1,35 @@
 package com.jalite.gcloudlauncher
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.RenderEffect
-import android.os.Build
 import android.graphics.Outline
+import android.graphics.RenderEffect
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
-import android.net.Uri
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -31,13 +40,21 @@ import java.util.*
 
 data class Entry(
     val label: String,
-    val pkg: String?,          // null = web shortcut
+    val pkg: String?,
     val url: String?,
     val icon: Drawable?,
     val installTime: Long = 0L,
     val cloud: Boolean = false
-)
+) {
+    val key: String get() = (if (cloud) "cloud:" else "app:") + (pkg ?: label)
+}
 
+// v1.2 navigation note: v1.1 put focusable/clickable tiles inside a GridView.
+// AbsListView "selection" and child-view focus fight each other there, and
+// setSelection(0) never actually requested focus, so the D-pad could start
+// with nothing focused and lose focus entirely after returning from an app.
+// Home is now a ScrollView of explicit rows and this activity owns focus:
+// every D-pad/stick move is computed here and focus is requested directly.
 class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
@@ -45,26 +62,59 @@ class MainActivity : Activity() {
     private lateinit var dimView: View
     lateinit var scanlineView: View
     lateinit var columnView: LinearLayout
-    private lateinit var grid: GridView
+    private lateinit var scroll: ScrollView
+    private lateinit var scrollContent: LinearLayout
     private lateinit var clock: TextView
-    private var entries: List<Entry> = emptyList()
+    private lateinit var statusView: TextView
+    private lateinit var settingsBtn: Button
     private val timer = Timer()
     private var player: MediaPlayer? = null
 
+    private class TileRef(val view: View, val entry: Entry, val section: String)
+    private val rows = mutableListOf<MutableList<TileRef>>()
+    private var focusRow = 0
+    private var focusCol = 0
+    private var lastFocusKey: String? = null
+    private var pendingCoverKey: String? = null
+    private var lastStickMove = 0L
+    private var stickNeutral = true
+    private var settingsSelected = false
+    private var contentWidthPx = 0
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) = updateStatus()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // v1.2.1 one-time repair: v1.2 could look zoomed-in on device
+        // (whole-UI render scale + oversized tiles). Reset those prefs.
+        val sp = getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+        if (!sp.getBoolean("v121_fix", false)) {
+            val e = sp.edit().putInt("render_scale", 100).putBoolean("v121_fix", true)
+            if (sp.getInt("columns", 6) < 5) e.putInt("columns", 6)
+            if (sp.getInt("tile", 1) > 1) e.putInt("tile", 1)
+            e.apply()
+        }
         buildUi()
     }
 
     override fun onResume() {
         super.onResume()
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         refresh()
+        updateStatus()
         startMusic()
     }
 
     override fun onPause() {
         super.onPause()
+        try { unregisterReceiver(batteryReceiver) } catch (e: Exception) {}
         player?.let { if (it.isPlaying) it.pause() }
+    }
+
+    override fun onDestroy() {
+        stopMusic(); timer.cancel(); super.onDestroy()
     }
 
     private fun startMusic() {
@@ -81,23 +131,13 @@ class MainActivity : Activity() {
                 if (resId == 0) return
                 MediaPlayer.create(this, resId)
             }
-            player?.apply {
-                isLooping = true
-                setVolume(vol, vol)
-                start()
-            }
-        } catch (e: Exception) { /* music is optional; never crash home */ }
+            player?.apply { isLooping = true; setVolume(vol, vol); start() }
+        } catch (e: Exception) { /* music optional; never crash home */ }
     }
 
     private fun stopMusic() {
         try { player?.stop() } catch (e: Exception) {}
         player?.release(); player = null
-    }
-
-    override fun onDestroy() {
-        stopMusic()
-        timer.cancel()
-        super.onDestroy()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -112,104 +152,344 @@ class MainActivity : Activity() {
         scanlineView = View(this).apply {
             layoutParams = FrameLayout.LayoutParams(-1, -1)
             visibility = View.GONE
+            isFocusable = false
         }
-        root.addView(wallpaperView)
-        root.addView(dimView)
+        root.addView(wallpaperView); root.addView(dimView)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(-1, -1)
             setPadding(dp(36), dp(20), dp(36), dp(16))
         }
-
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val title = TextView(this).apply {
-            text = "JALITE"
-            textSize = 30f
-            setTextColor(Color.WHITE)
+        // Xbox Series X style profile block: avatar circle + gamertag
+        val avatar = TextView(this).apply {
+            text = "J"; textSize = 22f; setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            letterSpacing = 0.18f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(Prefs.accent(this@MainActivity))
+                setStroke(dp(2), Color.WHITE)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+        }
+        val titleBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        clock = TextView(this).apply {
-            textSize = 20f
-            setTextColor(0xFFCCCCCC.toInt())
-            gravity = Gravity.END
+        titleBox.addView(TextView(this).apply {
+            text = "Jalite"; textSize = 24f; setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        })
+        titleBox.addView(TextView(this).apply {
+            text = "Jalite Launcher"; textSize = 13f
+            setTextColor(0xFFAAAAAA.toInt())
+        })
+        header.addView(avatar); header.addView(titleBox)
+        statusView = TextView(this).apply {
+            textSize = 16f; setTextColor(0xFFCCCCCC.toInt()); gravity = Gravity.END
+            setPadding(0, 0, dp(18), 0)
         }
-        val settingsBtn = Button(this).apply {
+        clock = TextView(this).apply {
+            textSize = 20f; setTextColor(0xFFCCCCCC.toInt()); gravity = Gravity.END
+            setPadding(0, 0, dp(18), 0)
+        }
+        settingsBtn = Button(this).apply {
             text = "⚙  Settings"
-            isFocusable = true
+            isFocusable = false; isFocusableInTouchMode = false
             setTextColor(Color.WHITE)
+            setBackgroundColor(0x33FFFFFF)
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             }
         }
-        header.addView(title)
-        header.addView(clock)
-        header.addView(settingsBtn)
+        header.addView(statusView)
+        header.addView(clock); header.addView(settingsBtn)
         column.addView(header)
 
-        grid = GridView(this).apply {
+        scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-            horizontalSpacing = dp(14)
-            verticalSpacing = dp(14)
-            setPadding(0, dp(18), 0, 0)
-            clipToPadding = false
-            clipChildren = false
-            isFocusable = true
-            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        column.addView(grid)
+        scrollContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(24))
+        }
+        scroll.addView(scrollContent)
+        column.addView(scroll)
 
         val hint = TextView(this).apply {
-            text = "D-pad / stick to move  •  A to launch  •  Menu or Y for Settings"
-            textSize = 13f
-            setTextColor(0xFF999999.toInt())
-            gravity = Gravity.CENTER
+            text = "D-pad / stick move  •  A launch  •  X pin favorite  •  Y tile options  •  Menu Settings"
+            textSize = 13f; setTextColor(0xFF999999.toInt()); gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         }
         column.addView(hint)
         columnView = column
-        root.addView(column)
-        root.addView(scanlineView)
+        root.addView(column); root.addView(scanlineView)
         setContentView(root)
 
         timer.scheduleAtFixedRate(object : TimerTask() {
             override fun run() {
                 runOnUiThread {
                     clock.text = SimpleDateFormat("EEE MMM d   h:mm a", Locale.US).format(Date())
+                    updateStatus()
                 }
             }
-        }, 0, 10_000)
+        }, 0, 15_000)
+    }
+
+    // Battery % + Wi-Fi state in the header (no location permission needed;
+    // SSID is shown only if Android hands it over, otherwise signal state).
+    private fun updateStatus() {
+        if (!::statusView.isInitialized) return
+        var battery = ""
+        try {
+            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val status = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            if (pct in 0..100) battery = "🔋 $pct%" + if (charging) " ⚡" else ""
+        } catch (e: Exception) {}
+        var wifi = "📶 —"
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            when {
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> {
+                    var label = "Wi-Fi"
+                    try {
+                        @Suppress("DEPRECATION")
+                        val info = (applicationContext.getSystemService(WIFI_SERVICE)
+                            as WifiManager).connectionInfo
+                        val ssid = info?.ssid?.trim('"')
+                        if (!ssid.isNullOrEmpty() && ssid != "<unknown ssid>") label = ssid
+                        else if (info != null) {
+                            val level = WifiManager.calculateSignalLevel(info.rssi, 5)
+                            label = "Wi-Fi ${"▂▄▆█".take(level.coerceIn(1, 4))}"
+                        }
+                    } catch (e: Exception) {}
+                    wifi = "📶 $label"
+                }
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true ->
+                    wifi = "📶 Mobile"
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true ->
+                    wifi = "🌐 Ethernet"
+            }
+        } catch (e: Exception) {}
+        statusView.text = listOf(battery, wifi).filter { it.isNotEmpty() }.joinToString("   ")
+    }
+
+    // Fit the UI column into the chosen aspect (16:9 default), centered
+    // with letterbox bars — never scaled/zoomed. Fill = whole screen.
+    private fun applyScreenSize() {
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels; val sh = dm.heightPixels
+        val ratio = when (Prefs.screenSize(this)) {
+            1 -> 16f / 10f
+            2 -> 4f / 3f
+            3 -> null
+            else -> 16f / 9f
+        }
+        val (w, h) = if (ratio == null) sw to sh else {
+            var cw = sw; var ch = (sw / ratio).toInt()
+            if (ch > sh) { ch = sh; cw = (sh * ratio).toInt() }
+            cw to ch
+        }
+        contentWidthPx = w
+        columnView.layoutParams = FrameLayout.LayoutParams(w, h).apply {
+            gravity = Gravity.CENTER
+        }
+        columnView.scaleX = 1f; columnView.scaleY = 1f
+        columnView.requestLayout()
     }
 
     private fun refresh() {
-        // Wallpaper
+        applyScreenSize()
         val custom = File(filesDir, "wallpaper.img")
         if (Prefs.useCustomWallpaper(this) && custom.exists()) {
             val bmp = BitmapFactory.decodeFile(custom.absolutePath)
-            if (bmp != null) {
-                wallpaperView.setImageDrawable(BitmapDrawable(resources, bmp))
-            } else {
-                wallpaperView.setImageDrawable(Prefs.wallpaperDrawable(this))
-            }
-        } else {
-            wallpaperView.setImageDrawable(Prefs.wallpaperDrawable(this))
-        }
+            wallpaperView.setImageDrawable(
+                if (bmp != null) BitmapDrawable(resources, bmp)
+                else Prefs.wallpaperDrawable(this))
+        } else wallpaperView.setImageDrawable(Prefs.wallpaperDrawable(this))
         dimView.setBackgroundColor(Prefs.dimColor(this))
         applyFilter()
+        updateSettingsButton()
 
-        entries = loadEntries()
-        grid.numColumns = Prefs.columns(this)
-        grid.adapter = TileAdapter()
-        grid.setOnItemClickListener { _, _, pos, _ -> launch(entries[pos]) }
-        grid.post { if (entries.isNotEmpty()) grid.setSelection(0) }
+        val (cloud, apps) = loadEntries()
+        val byKey = (cloud + apps).associateBy { it.key }
+        val favorites = LibraryPrefs.favorites(this).mapNotNull { byKey[it] }
+        val recent = LibraryPrefs.recent(this).mapNotNull { byKey[it] }
+
+        scrollContent.removeAllViews()
+        rows.clear()
+        // Series X hero: most recent (else favorite/cloud/first app),
+        // large wide tile + next two entries beside it.
+        val heroPool = (recent + favorites + cloud + apps).distinctBy { it.key }
+        if (heroPool.isNotEmpty()) addHero(heroPool.take(3))
+        if (favorites.isNotEmpty()) addSection("★ Favorites", favorites)
+        if (recent.isNotEmpty()) addSection("Recently Played", recent)
+        if (cloud.isNotEmpty()) addSection("Cloud Gaming", cloud)
+        addSection("All Apps", apps)
+
+        // v1.2.1: manual selection model (no Android view focus at all).
+        // Restore selection to the same tile after returning from an app
+        // or Settings; otherwise land on the very first tile.
+        var restored = false
+        if (lastFocusKey != null) {
+            outer@ for ((r, row) in rows.withIndex()) {
+                for ((c, ref) in row.withIndex()) {
+                    if (ref.entry.key == lastFocusKey) {
+                        focusRow = r; focusCol = c; restored = true; break@outer
+                    }
+                }
+            }
+        }
+        if (!restored) { focusRow = 0; focusCol = 0 }
+        settingsSelected = false
+        applySelection()
+        scrollContent.post { scrollSelectionIntoView() }
     }
 
-    private fun loadEntries(): List<Entry> {
+    private fun addHero(items: List<Entry>) {
+        val avail = (if (contentWidthPx > 0) contentWidthPx
+            else resources.displayMetrics.widthPixels) - dp(72)
+        val spacing = dp(14)
+        val heroW = (avail * 0.52f).toInt()
+        val sideW = ((avail - heroW - spacing * 2) / 2).coerceAtLeast(dp(90))
+        val rowLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(10), 0, spacing)
+        }
+        val refs = mutableListOf<TileRef>()
+        items.forEachIndexed { i, e ->
+            val tile = if (i == 0) makeHeroTile(e) else makeTile(e, sideW)
+            tile.layoutParams = LinearLayout.LayoutParams(
+                if (i == 0) heroW else sideW, dp(235)).apply {
+                if (i > 0) leftMargin = spacing
+            }
+            rowLayout.addView(tile)
+            refs.add(TileRef(tile, e, "Hero"))
+        }
+        scrollContent.addView(rowLayout)
+        rows.add(refs)
+    }
+
+    private fun makeHeroTile(e: Entry): View {
+        val accent = Prefs.accent(this)
+        val corner = dp(10).toFloat()
+        val cover = coverFile(e.key)
+        val hasCover = LibraryPrefs.hasCover(this, e.key) && cover.exists()
+        val tile = FrameLayout(this).apply {
+            isFocusable = false; isFocusableInTouchMode = false
+            isClickable = true; isLongClickable = true
+            background = coverBackground(e)
+            foreground = coverBorder(accent, false)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) {
+                    o.setRoundRect(0, 0, v.width, v.height, corner)
+                }
+            }
+            clipToOutline = true
+            elevation = dp(2).toFloat()
+            setOnClickListener { v -> selectByView(v); launch(e) }
+            setOnLongClickListener { v -> selectByView(v); tileMenu(e); true }
+        }
+        if (hasCover) {
+            val bmp = BitmapFactory.decodeFile(cover.absolutePath)
+            if (bmp != null) tile.addView(ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(-1, -1)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(bmp)
+            })
+        } else if (e.icon != null) {
+            tile.addView(ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(-1, -1).apply {
+                    setMargins(dp(16), dp(16), dp(16), dp(72))
+                }
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(e.icon)
+            })
+        }
+        tile.addView(View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x00000000, 0x99000000.toInt()))
+            layoutParams = FrameLayout.LayoutParams(-1, dp(110)).apply {
+                gravity = Gravity.BOTTOM
+            }
+        })
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), 0, dp(18), dp(14))
+            layoutParams = FrameLayout.LayoutParams(-1, -2).apply {
+                gravity = Gravity.BOTTOM
+            }
+        }
+        labels.addView(TextView(this).apply {
+            text = "Jump back in"; textSize = 13f
+            setTextColor(accent)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = 0.1f
+        })
+        labels.addView(TextView(this).apply {
+            text = e.label; textSize = 30f; setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            maxLines = 1
+            setShadowLayer(8f, 0f, 2f, Color.BLACK)
+        })
+        tile.addView(labels)
+        if (e.cloud) tile.addView(badge("CLOUD", accent, Gravity.TOP or Gravity.START))
+        return tile
+    }
+
+    private fun addSection(name: String, items: List<Entry>) {
+        if (items.isEmpty()) return
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        section.addView(TextView(this).apply {
+            text = name; textSize = 17f; setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = 0.08f
+            setPadding(dp(2), dp(16), 0, dp(10))
+        })
+        val cols = Prefs.columns(this)
+        val spacing = dp(14)
+        val avail = (if (contentWidthPx > 0) contentWidthPx
+            else resources.displayMetrics.widthPixels) - dp(72)
+        // Cap tile width so low column counts can't make giant zoomed tiles
+        val tileW = minOf((avail - spacing * (cols - 1)) / cols, dp(200))
+        items.chunked(cols).forEach { chunk ->
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, 0, 0, spacing)
+            }
+            val refs = mutableListOf<TileRef>()
+            chunk.forEachIndexed { i, e ->
+                val tile = makeTile(e, tileW)
+                tile.layoutParams = LinearLayout.LayoutParams(tileW, -2).apply {
+                    if (i > 0) leftMargin = spacing
+                }
+                rowLayout.addView(tile)
+                refs.add(TileRef(tile, e, name))
+            }
+            section.addView(rowLayout)
+            rows.add(refs)
+        }
+        scrollContent.addView(section)
+    }
+
+    private fun loadEntries(): Pair<List<Entry>, List<Entry>> {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved: List<ResolveInfo> = pm.queryIntentActivities(intent, 0)
@@ -220,23 +500,16 @@ class MainActivity : Activity() {
             .filter { it.activityInfo.packageName !in hidden }
             .map {
                 val pkg = it.activityInfo.packageName
-                val installed = try {
-                    pm.getPackageInfo(pkg, 0).firstInstallTime
-                } catch (e: Exception) { 0L }
-                Entry(
-                    label = it.loadLabel(pm).toString(),
-                    pkg = pkg, url = null,
-                    icon = it.loadIcon(pm),
-                    installTime = installed
-                )
+                val installed = try { pm.getPackageInfo(pkg, 0).firstInstallTime }
+                    catch (e: Exception) { 0L }
+                Entry(it.loadLabel(pm).toString(), pkg, null, it.loadIcon(pm), installed)
             }
         val sorted = when (Prefs.sort(this)) {
             1 -> apps.sortedByDescending { it.label.lowercase() }
             2 -> apps.sortedByDescending { it.installTime }
             else -> apps.sortedBy { it.label.lowercase() }
         }
-        if (!Prefs.showCloud(this)) return sorted
-        val cloud = listOf(
+        val cloud = if (!Prefs.showCloud(this)) emptyList() else listOf(
             Entry("Xbox Cloud Gaming", "com.microsoft.xboxone.smartglass",
                 "https://www.xbox.com/play", null, cloud = true),
             Entry("GeForce NOW", "com.nvidia.geforcenow",
@@ -244,7 +517,12 @@ class MainActivity : Activity() {
             Entry("Steam Link", "com.valvesoftware.steamlink",
                 "https://store.steampowered.com/steamlink", null, cloud = true)
         )
-        return cloud + sorted
+        return cloud to sorted
+    }
+
+    private fun coverFile(key: String): File {
+        val dir = File(filesDir, "covers").apply { mkdirs() }
+        return File(dir, key.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".img")
     }
 
     private fun launch(e: Entry) {
@@ -252,103 +530,297 @@ class MainActivity : Activity() {
         try {
             val launchIntent = e.pkg?.let { packageManager.getLaunchIntentForPackage(it) }
             when {
-                launchIntent != null -> startActivity(launchIntent)
-                e.url != null -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url)))
+                launchIntent != null -> {
+                    LibraryPrefs.recordLaunch(this, e.key)
+                    lastFocusKey = e.key
+                    startActivity(launchIntent)
+                }
+                e.url != null -> {
+                    LibraryPrefs.recordLaunch(this, e.key)
+                    lastFocusKey = e.key
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url)))
+                }
                 else -> toast("${e.label} isn't installed")
             }
-        } catch (ex: Exception) {
-            toast("Couldn't launch ${e.label}")
+        } catch (ex: Exception) { toast("Couldn't launch ${e.label}") }
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    // ---- Tile options (Y button / long-press) ----
+    private fun tileMenu(e: Entry) {
+        val fav = LibraryPrefs.isFavorite(this, e.key)
+        val hasCover = LibraryPrefs.hasCover(this, e.key) && coverFile(e.key).exists()
+        val options = mutableListOf(
+            if (fav) "★ Unpin from Favorites" else "☆ Pin to Favorites",
+            "🖼 Set custom cover art"
+        )
+        if (hasCover) options.add("↩ Reset cover to icon")
+        options.add("▶ Launch")
+        options.add("⚙ Launcher Settings")
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(e.label)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "★ Unpin from Favorites", "☆ Pin to Favorites" -> togglePin(e)
+                    "🖼 Set custom cover art" -> pickCover(e)
+                    "↩ Reset cover to icon" -> {
+                        coverFile(e.key).delete()
+                        LibraryPrefs.setCover(this, e.key, false)
+                        lastFocusKey = e.key; refresh()
+                    }
+                    "▶ Launch" -> launch(e)
+                    else -> startActivity(Intent(this, SettingsActivity::class.java))
+                }
+            }
+            .setOnDismissListener { restoreFocusSoon() }
+            .show()
+    }
+
+    private fun togglePin(e: Entry) {
+        val now = LibraryPrefs.toggleFavorite(this, e.key)
+        toast(if (now) "Pinned ${e.label} to Favorites" else "Unpinned ${e.label}")
+        lastFocusKey = e.key
+        refresh()
+    }
+
+    private fun pickCover(e: Entry) {
+        pendingCoverKey = e.key
+        lastFocusKey = e.key
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }, REQ_COVER)
+        } catch (ex: Exception) { toast("No image picker available") }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_COVER) return
+        val key = pendingCoverKey ?: return
+        pendingCoverKey = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                coverFile(key).outputStream().use { input.copyTo(it) }
+            }
+            if (BitmapFactory.decodeFile(coverFile(key).absolutePath) == null) {
+                coverFile(key).delete(); toast("That image couldn't be read"); return
+            }
+            LibraryPrefs.setCover(this, key, true)
+            toast("Cover art updated")
+            lastFocusKey = key; refresh()
+        } catch (ex: Exception) { toast("Couldn't set cover art") }
+    }
+
+    private fun restoreFocusSoon() {
+        scrollContent.post { applySelection(); scrollSelectionIntoView() }
+    }
+
+    // ---- Explicit D-pad / controller navigation (v1.2.1) ----
+    // Manual selection only: no Android view focus, no scale animation,
+    // no bringToFront (which reordered tiles inside their row in v1.2).
+    private fun updateSettingsButton() {
+        if (!::settingsBtn.isInitialized) return
+        settingsBtn.setBackgroundColor(
+            if (settingsSelected) Prefs.accent(this) else 0x33FFFFFF)
+    }
+
+    private fun applySelection() {
+        val accent = Prefs.accent(this)
+        rows.forEachIndexed { r, row ->
+            row.forEachIndexed { c, ref ->
+                ref.view.foreground = coverBorder(
+                    accent, !settingsSelected && r == focusRow && c == focusCol)
+            }
+        }
+        updateSettingsButton()
+    }
+
+    private fun scrollSelectionIntoView() {
+        if (settingsSelected || rows.isEmpty()) return
+        val ref = rows.getOrNull(focusRow)?.getOrNull(focusCol) ?: return
+        val rowLayout = ref.view.parent as? View ?: return
+        val section = rowLayout.parent as? View ?: return
+        val tileTop = section.top + rowLayout.top + ref.view.top
+        val tileBottom = tileTop + ref.view.height
+        val viewTop = scroll.scrollY
+        val viewBottom = viewTop + scroll.height
+        if (tileTop < viewTop + dp(4) || tileBottom > viewBottom - dp(4)) {
+            scroll.smoothScrollTo(0, (tileTop - dp(56)).coerceAtLeast(0))
         }
     }
 
-    private fun toast(msg: String) =
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    private fun selectTile(r: Int, c: Int) {
+        if (rows.isEmpty()) return
+        focusRow = r.coerceIn(0, rows.lastIndex)
+        focusCol = c.coerceIn(0, rows[focusRow].lastIndex)
+        settingsSelected = false
+        lastFocusKey = rows[focusRow][focusCol].entry.key
+        applySelection()
+        scroll.post { scrollSelectionIntoView() }
+    }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BUTTON_Y,
-            KeyEvent.KEYCODE_BUTTON_START -> {
-                startActivity(Intent(this, SettingsActivity::class.java))
+    private fun selectByView(v: View) {
+        rows.forEachIndexed { r, row ->
+            row.forEachIndexed { c, ref ->
+                if (ref.view == v) { selectTile(r, c); return }
+            }
+        }
+    }
+
+    private fun move(dr: Int, dc: Int) {
+        if (settingsSelected) {
+            if (dr > 0 && rows.isNotEmpty())
+                selectTile(0, focusCol.coerceAtMost(rows[0].lastIndex))
+            return
+        }
+        if (rows.isEmpty()) return
+        when {
+            dc != 0 -> {
+                var r = focusRow; var c = focusCol + dc
+                if (c < 0) { if (r == 0) return; r--; c = rows[r].lastIndex }
+                if (c > rows[r].lastIndex) {
+                    if (r == rows.lastIndex) return; r++; c = 0
+                }
+                selectTile(r, c)
+            }
+            dr < 0 -> {
+                if (focusRow == 0) {
+                    settingsSelected = true; applySelection()
+                    scroll.smoothScrollTo(0, 0); return
+                }
+                val r = focusRow - 1
+                selectTile(r, focusCol.coerceAtMost(rows[r].lastIndex))
+            }
+            dr > 0 -> {
+                if (focusRow == rows.lastIndex) return
+                val r = focusRow + 1
+                selectTile(r, focusCol.coerceAtMost(rows[r].lastIndex))
+            }
+        }
+    }
+
+    private fun focusedEntry(): Entry? =
+        rows.getOrNull(focusRow)?.getOrNull(focusCol)?.entry
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> { move(0, -1); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { move(0, 1); return true }
+            KeyEvent.KEYCODE_DPAD_UP -> { move(-1, 0); return true }
+            KeyEvent.KEYCODE_DPAD_DOWN -> { move(1, 0); return true }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                if (settingsSelected) settingsBtn.performClick()
+                else focusedEntry()?.let { launch(it) }
                 return true
             }
-            KeyEvent.KEYCODE_BACK -> return true // home launcher: swallow back
+            KeyEvent.KEYCODE_BUTTON_X -> {
+                if (!settingsSelected) focusedEntry()?.let { togglePin(it) }
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_Y -> {
+                if (!settingsSelected) focusedEntry()?.let { tileMenu(it) }
+                return true
+            }
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BUTTON_START -> {
+                startActivity(Intent(this, SettingsActivity::class.java)); return true
+            }
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B -> return true // home: swallow
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
-    // Portrait game-cover tile: height is locked to ~2:3 of its width
-    // (tile-size setting scales the ratio slightly: S 1.35, M 1.5, L 1.65).
-    inner class CoverTile(ctx: android.content.Context) : FrameLayout(ctx) {
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK &&
+            event.action == MotionEvent.ACTION_MOVE) {
+            val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            val x = if (hatX != 0f) hatX else event.getAxisValue(MotionEvent.AXIS_X)
+            val y = if (hatY != 0f) hatY else event.getAxisValue(MotionEvent.AXIS_Y)
+            val now = System.currentTimeMillis()
+            if (kotlin.math.abs(x) < 0.35f && kotlin.math.abs(y) < 0.35f) {
+                stickNeutral = true
+            } else if (stickNeutral || now - lastStickMove > 240) {
+                if (kotlin.math.abs(x) > kotlin.math.abs(y))
+                    move(0, if (x > 0) 1 else -1)
+                else move(if (y > 0) 1 else -1, 0)
+                lastStickMove = now; stickNeutral = false
+            }
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    // Portrait game-cover tile (~2:3; tile-size setting scales the ratio)
+    inner class CoverTile(ctx: Context) : FrameLayout(ctx) {
         var aspect = 1.5f
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             val w = MeasureSpec.getSize(widthSpec)
-            if (w > 0) {
-                val h = (w * aspect).toInt()
-                super.onMeasure(widthSpec,
-                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-            } else super.onMeasure(widthSpec, heightSpec)
+            if (w > 0) super.onMeasure(widthSpec,
+                MeasureSpec.makeMeasureSpec((w * aspect).toInt(), MeasureSpec.EXACTLY))
+            else super.onMeasure(widthSpec, heightSpec)
         }
     }
 
-    inner class TileAdapter : BaseAdapter() {
-        override fun getCount() = entries.size
-        override fun getItem(pos: Int) = entries[pos]
-        override fun getItemId(pos: Int) = pos.toLong()
+    private fun makeTile(e: Entry, tileW: Int): View {
+        val accent = Prefs.accent(this)
+        val sizeIdx = Prefs.tileSize(this)
+        val corner = dp(10).toFloat()
+        val cover = coverFile(e.key)
+        val hasCover = LibraryPrefs.hasCover(this, e.key) && cover.exists()
 
-        override fun getView(pos: Int, convertView: View?, parent: ViewGroup?): View {
-            val e = entries[pos]
-            val accent = Prefs.accent(this@MainActivity)
-            val sizeIdx = Prefs.tileSize(this@MainActivity)
-            val corner = dp(10).toFloat()
-
-            val tile = CoverTile(this@MainActivity).apply {
-                aspect = when (sizeIdx) { 0 -> 1.35f; 2 -> 1.65f; else -> 1.5f }
-                isFocusable = true
-                isClickable = true
-                layoutParams = AbsListView.LayoutParams(-1, -2)
-                background = coverBackground(e)
-                foreground = coverBorder(accent, e.cloud)
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(v: View, o: Outline) {
-                        o.setRoundRect(0, 0, v.width, v.height, corner)
-                    }
-                }
-                clipToOutline = true
-                elevation = dp(4).toFloat()
-                setOnClickListener { launch(e) }
-                setOnFocusChangeListener { v, hasFocus ->
-                    val sc = if (hasFocus) 1.05f else 1.0f
-                    v.animate().scaleX(sc).scaleY(sc).setDuration(120).start()
-                    v.elevation = if (hasFocus) dp(10).toFloat() else dp(4).toFloat()
-                    if (hasFocus) v.bringToFront()
+        val tile = CoverTile(this).apply {
+            aspect = when (sizeIdx) { 0 -> 1.35f; 2 -> 1.65f; else -> 1.5f }
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = true
+            isLongClickable = true
+            background = coverBackground(e)
+            foreground = coverBorder(accent, false)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) {
+                    o.setRoundRect(0, 0, v.width, v.height, corner)
                 }
             }
+            clipToOutline = true
+            elevation = dp(2).toFloat()
+            setOnClickListener { v -> selectByView(v); launch(e) }
+            setOnLongClickListener { v -> selectByView(v); tileMenu(e); true }
+        }
 
-            // Watermark initial behind the art, cover-style
-            val initial = TextView(this@MainActivity).apply {
+        if (hasCover) {
+            val bmp = BitmapFactory.decodeFile(cover.absolutePath)
+            if (bmp != null) tile.addView(ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(-1, -1)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(bmp)
+            })
+        } else {
+            tile.addView(TextView(this).apply {
                 text = e.label.trim().firstOrNull()?.uppercase() ?: "?"
                 textSize = when (sizeIdx) { 0 -> 72f; 2 -> 120f; else -> 96f }
                 typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                setTextColor(0x2EFFFFFF)
-                gravity = Gravity.CENTER
+                setTextColor(0x2EFFFFFF); gravity = Gravity.CENTER
                 layoutParams = FrameLayout.LayoutParams(-1, -1)
                 setPadding(0, 0, 0, dp(36))
-            }
-            tile.addView(initial)
-
+            })
             if (e.icon != null) {
-                // App icon as the cover art, filling most of the card
-                val art = ImageView(this@MainActivity).apply {
+                tile.addView(ImageView(this).apply {
                     layoutParams = FrameLayout.LayoutParams(-1, -1).apply {
                         setMargins(dp(10), dp(12), dp(10), dp(44))
                     }
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     setImageDrawable(e.icon)
-                }
-                tile.addView(art)
+                })
             } else {
-                // Cloud cover: big branded monogram
-                val mono = TextView(this@MainActivity).apply {
+                tile.addView(TextView(this).apply {
                     text = when {
                         e.label.startsWith("Xbox") -> "X"
                         e.label.startsWith("GeForce") -> "G"
@@ -357,107 +829,86 @@ class MainActivity : Activity() {
                     }
                     textSize = when (sizeIdx) { 0 -> 64f; 2 -> 104f; else -> 84f }
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE); gravity = Gravity.CENTER
                     setShadowLayer(12f, 0f, 4f, 0xAA000000.toInt())
                     layoutParams = FrameLayout.LayoutParams(-1, -1)
                     setPadding(0, 0, 0, dp(40))
-                }
-                tile.addView(mono)
-                val badge = TextView(this@MainActivity).apply {
-                    text = "CLOUD"
-                    textSize = 10f
-                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                    letterSpacing = 0.2f
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                    setPadding(dp(8), dp(3), dp(8), dp(3))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(4).toFloat()
-                        setColor(accent)
-                    }
-                    layoutParams = FrameLayout.LayoutParams(-2, -2).apply {
-                        gravity = Gravity.TOP or Gravity.START
-                        setMargins(dp(8), dp(8), 0, 0)
-                    }
-                }
-                tile.addView(badge)
+                })
             }
-
-            // Bottom title scrim (transparent -> black)
-            val scrim = View(this@MainActivity).apply {
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(0x00000000, 0x66000000, 0xE6000000.toInt()))
-                layoutParams = FrameLayout.LayoutParams(-1, dp(84)).apply {
-                    gravity = Gravity.BOTTOM
-                }
-            }
-            tile.addView(scrim)
-
-            val label = TextView(this@MainActivity).apply {
-                text = e.label
-                textSize = when (sizeIdx) { 0 -> 13f; 2 -> 17f; else -> 15f }
-                typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                maxLines = 2
-                gravity = Gravity.START or Gravity.BOTTOM
-                setTextColor(Color.WHITE)
-                setShadowLayer(6f, 0f, 2f, Color.BLACK)
-                setPadding(dp(10), 0, dp(10), dp(8))
-                layoutParams = FrameLayout.LayoutParams(-1, -2).apply {
-                    gravity = Gravity.BOTTOM
-                }
-            }
-            tile.addView(label)
-            return tile
         }
+        if (e.cloud) tile.addView(badge("CLOUD", accent, Gravity.TOP or Gravity.START))
+        if (LibraryPrefs.isFavorite(this, e.key))
+            tile.addView(badge("★", accent, Gravity.TOP or Gravity.END))
 
-        // Cover-art backdrop: branded gradients for cloud, a stable
-        // per-app hue gradient for installed apps.
-        private fun coverBackground(e: Entry): GradientDrawable {
-            val colors = when {
-                e.cloud && e.label.startsWith("Xbox") ->
-                    intArrayOf(0xFF107C10.toInt(), 0xFF052E05.toInt())
-                e.cloud && e.label.startsWith("GeForce") ->
-                    intArrayOf(0xFF76B900.toInt(), 0xFF101A00.toInt())
-                e.cloud && e.label.startsWith("Steam") ->
-                    intArrayOf(0xFF1B78C0.toInt(), 0xFF0A1A2E.toInt())
-                e.cloud -> intArrayOf(0xFF2A2A2A.toInt(), 0xFF000000.toInt())
-                else -> {
-                    val hue = ((e.label.hashCode() and 0x7fffffff) % 360).toFloat()
-                    intArrayOf(
-                        Color.HSVToColor(floatArrayOf(hue, 0.65f, 0.42f)),
-                        Color.HSVToColor(floatArrayOf((hue + 40f) % 360f, 0.8f, 0.10f))
-                    )
-                }
+        tile.addView(View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x00000000, 0x66000000, 0xE6000000.toInt()))
+            layoutParams = FrameLayout.LayoutParams(-1, dp(84)).apply {
+                gravity = Gravity.BOTTOM
             }
-            return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+        })
+        tile.addView(TextView(this).apply {
+            text = e.label
+            textSize = when (sizeIdx) { 0 -> 13f; 2 -> 17f; else -> 15f }
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            maxLines = 2
+            gravity = Gravity.START or Gravity.BOTTOM
+            setTextColor(Color.WHITE)
+            setShadowLayer(6f, 0f, 2f, Color.BLACK)
+            setPadding(dp(10), 0, dp(10), dp(8))
+            layoutParams = FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.BOTTOM }
+        })
+        return tile
+    }
+
+    private fun badge(text: String, accent: Int, grav: Int): TextView =
+        TextView(this).apply {
+            this.text = text; textSize = 10f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = 0.2f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(4).toFloat(); setColor(accent)
+            }
+            layoutParams = FrameLayout.LayoutParams(-2, -2).apply {
+                gravity = grav; setMargins(dp(8), dp(8), dp(8), 0)
             }
         }
 
-        // Border / focus ring drawn as foreground so art stays full-bleed
-        private fun coverBorder(accent: Int, cloud: Boolean): StateListDrawable {
-            fun ring(strokeW: Int, stroke: Int, fill: Int = 0x00000000) =
-                GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(10).toFloat()
-                    setColor(fill)
-                    if (strokeW > 0) setStroke(dp(strokeW), stroke)
-                }
-            return StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed),
-                    ring(3, Color.WHITE, 0x33000000))
-                addState(intArrayOf(android.R.attr.state_focused), ring(3, accent))
-                addState(intArrayOf(), ring(1, 0x44FFFFFF))
+    private fun coverBackground(e: Entry): GradientDrawable {
+        val colors = when {
+            e.cloud && e.label.startsWith("Xbox") ->
+                intArrayOf(0xFF107C10.toInt(), 0xFF052E05.toInt())
+            e.cloud && e.label.startsWith("GeForce") ->
+                intArrayOf(0xFF76B900.toInt(), 0xFF101A00.toInt())
+            e.cloud && e.label.startsWith("Steam") ->
+                intArrayOf(0xFF1B78C0.toInt(), 0xFF0A1A2E.toInt())
+            e.cloud -> intArrayOf(0xFF2A2A2A.toInt(), 0xFF000000.toInt())
+            else -> {
+                val hue = ((e.label.hashCode() and 0x7fffffff) % 360).toFloat()
+                intArrayOf(
+                    Color.HSVToColor(floatArrayOf(hue, 0.65f, 0.42f)),
+                    Color.HSVToColor(floatArrayOf((hue + 40f) % 360f, 0.8f, 0.10f)))
             }
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            shape = GradientDrawable.RECTANGLE; cornerRadius = dp(10).toFloat()
         }
     }
+
+    private fun coverBorder(accent: Int, selected: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(0x00000000)
+            if (selected) setStroke(dp(4), accent)
+            else setStroke(dp(1), 0x44FFFFFF)
+        }
+
+    companion object { private const val REQ_COVER = 42 }
 }
-
-
 private fun MainActivity.applyFilter() {
     // NOTE: filters apply to THIS launcher's visuals only. A normal Android
     // launcher cannot upscale/filter inside other apps or games system-wide
@@ -486,18 +937,18 @@ private fun MainActivity.applyFilter() {
         }
     }
     val colorFilter = ColorMatrixColorFilter(matrix)
+    // Filter applies to the wallpaper only in v1.2.1 — never to the whole
+    // UI column (that plus render scale made the screen look zoomed).
     if (Build.VERSION.SDK_INT >= 31 && f != 0) {
-        val effect = RenderEffect.createColorFilterEffect(colorFilter)
-        wallpaperView.setRenderEffect(effect)
-        columnView.setRenderEffect(effect)
+        wallpaperView.setRenderEffect(RenderEffect.createColorFilterEffect(colorFilter))
         wallpaperView.colorFilter = null
     } else {
-        if (Build.VERSION.SDK_INT >= 31) {
-            wallpaperView.setRenderEffect(null)
-            columnView.setRenderEffect(null)
-        }
+        if (Build.VERSION.SDK_INT >= 31) wallpaperView.setRenderEffect(null)
         wallpaperView.colorFilter = if (f == 0) null else colorFilter
     }
+    if (Build.VERSION.SDK_INT >= 31) columnView.setRenderEffect(null)
+    columnView.scaleX = 1f
+    columnView.scaleY = 1f
     // CRT scanlines overlay
     if (f == 5) {
         val bmp = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
@@ -510,8 +961,4 @@ private fun MainActivity.applyFilter() {
     } else {
         scanlineView.visibility = View.GONE
     }
-    // Launcher render scale (UI/wallpaper scale, 80-120%)
-    val scale = FilterPrefs.renderScale(this) / 100f
-    columnView.scaleX = scale
-    columnView.scaleY = scale
 }

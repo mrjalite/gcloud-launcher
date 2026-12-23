@@ -6,8 +6,6 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
-internal fun normalizeSortIndex(index: Int): Int = index.coerceIn(0, 2)
-
 object Prefs {
     private fun sp(c: Context): SharedPreferences =
         c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
@@ -43,7 +41,7 @@ object Prefs {
     fun setAccent(c: Context, i: Int) = sp(c).edit().putInt("accent", i).apply()
     fun accentIdx(c: Context) = sp(c).getInt("accent", 0)
 
-    fun columns(c: Context) = sp(c).getInt("columns", 6).coerceIn(3, 10)
+    fun columns(c: Context) = sp(c).getInt("columns", 6).coerceIn(5, 10)
     fun setColumns(c: Context, v: Int) = sp(c).edit().putInt("columns", v).apply()
 
     fun tileSize(c: Context) = sp(c).getInt("tile", 1).coerceIn(0, 2) // 0 small 1 med 2 large
@@ -52,8 +50,8 @@ object Prefs {
     fun showCloud(c: Context) = sp(c).getBoolean("cloud", true)
     fun setShowCloud(c: Context, v: Boolean) = sp(c).edit().putBoolean("cloud", v).apply()
 
-    fun sort(c: Context) = normalizeSortIndex(sp(c).getInt("sort", 0)) // 0 A-Z, 1 Z-A, 2 recent install
-    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", v).apply()
+    fun sort(c: Context) = sp(c).getInt("sort", 0).coerceIn(0, 2) // 0 A-Z, 1 Z-A, 2 recent install
+    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", v.coerceIn(0, 2)).apply()
 
     fun wallpaperIdx(c: Context) = sp(c).getInt("wallpaper", 0)
     fun setWallpaperIdx(c: Context, v: Int) =
@@ -62,6 +60,11 @@ object Prefs {
     fun useCustomWallpaper(c: Context) = sp(c).getBoolean("custom_wall", false)
     fun setUseCustomWallpaper(c: Context, v: Boolean) =
         sp(c).edit().putBoolean("custom_wall", v).apply()
+
+    // Screen size / aspect: 0=16:9 (default), 1=16:10, 2=4:3, 3=Fill/Auto
+    val SCREEN_SIZES = listOf("16:9", "16:10", "4:3", "Fill screen (Auto)")
+    fun screenSize(c: Context) = sp(c).getInt("screen_size", 0).coerceIn(0, 3)
+    fun setScreenSize(c: Context, v: Int) = sp(c).edit().putInt("screen_size", v).apply()
 
     fun dim(c: Context) = sp(c).getInt("dim", 35).coerceIn(0, 90) // percent black overlay
     fun setDim(c: Context, v: Int) = sp(c).edit().putInt("dim", v).apply()
@@ -123,6 +126,35 @@ object FilterPrefs {
     fun setFilter(c: Context, v: Int) = sp(c).edit().putInt("filter", v).apply()
     fun sharpen(c: Context) = sp(c).getInt("sharpen", 40).coerceIn(0, 100)
     fun setSharpen(c: Context, v: Int) = sp(c).edit().putInt("sharpen", v).apply()
-    fun renderScale(c: Context) = sp(c).getInt("render_scale", 100).coerceIn(80, 120)
+    fun renderScale(c: Context) = 100 // removed in v1.2.1 (caused zoomed UI)
     fun setRenderScale(c: Context, v: Int) = sp(c).edit().putInt("render_scale", v).apply()
+}
+
+// --- v1.2: favorites, recently played, custom cover art ---
+object LibraryPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    private fun list(c: Context, key: String): MutableList<String> =
+        (sp(c).getString(key, "") ?: "").split("\n").filter { it.isNotEmpty() }.toMutableList()
+    private fun save(c: Context, key: String, v: List<String>) =
+        sp(c).edit().putString(key, v.joinToString("\n")).apply()
+
+    fun favorites(c: Context): MutableList<String> = list(c, "favorites")
+    fun isFavorite(c: Context, key: String) = key in favorites(c)
+    fun toggleFavorite(c: Context, key: String): Boolean {
+        val f = favorites(c)
+        val now = if (key in f) { f.remove(key); false } else { f.add(key); true }
+        save(c, "favorites", f); return now
+    }
+    fun recent(c: Context): MutableList<String> = list(c, "recent")
+    fun recordLaunch(c: Context, key: String) {
+        val r = recent(c); r.remove(key); r.add(0, key)
+        save(c, "recent", r.take(10))
+    }
+    fun coverKeys(c: Context): MutableSet<String> =
+        HashSet(sp(c).getStringSet("cover_keys", emptySet()) ?: emptySet())
+    fun setCover(c: Context, key: String, on: Boolean) {
+        val s = coverKeys(c); if (on) s.add(key) else s.remove(key)
+        sp(c).edit().putStringSet("cover_keys", s).apply()
+    }
+    fun hasCover(c: Context, key: String) = key in coverKeys(c)
 }

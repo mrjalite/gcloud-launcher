@@ -4,6 +4,26 @@ A simple Xbox-themed game launcher for the Logitech G Cloud (works on any
 Android device). Black dashboard, Xbox green (#107C10) accent, big tiles,
 full D-pad / controller navigation.
 
+## Features (v1.2)
+- **Favorites + Recently Played** — sections at the top of home. **X** on a
+  tile pins/unpins it (★ badge); **Y** (or long-press) opens tile options.
+  Recently Played remembers your last 10 launches, most recent first.
+- **Custom cover art** — Y on a tile → "Set custom cover art" picks any
+  image to fill that game's cover card (copied into the app, persists);
+  "Reset cover to icon" undoes it.
+- **Battery + Wi-Fi in the header** next to the clock (battery % with ⚡
+  when charging; Wi-Fi name/signal, no location permission needed).
+- **D-pad fix** — v1.1's GridView trapped focus among a few visible tiles
+  and never scrolled to follow it. Home is now explicit rows in a
+  ScrollView with activity-owned focus: D-pad/stick moves tile-by-tile
+  through every section, the view scrolls to keep the focused cover on
+  screen, focus starts on the first tile and is restored to the same tile
+  after returning from a game or Settings. Up from the top row reaches
+  the Settings button; Down returns to the grid.
+- Controls: D-pad/stick move, **A** launch, **X** pin favorite,
+  **Y** tile options, **Menu/Start** Settings, **B/Back** does nothing
+  on home. Touch tap/long-press still work.
+
 ## Features (v1.1 — mini game covers)
 - **Game-cover tiles**: portrait ~2:3 cards like Xbox/Steam cover art —
   each app's icon fills the card over a per-app color-gradient backdrop
@@ -43,7 +63,7 @@ Everything persists (SharedPreferences) and applies immediately:
 3. Press the Home button — Android asks which launcher to use.
    Pick **Jalite Launcher** and tap **Always**.
    (To undo later: Settings → Apps → Default apps → Home app.)
-4. Navigate with the D-pad, launch with A, open Settings with Menu/Y.
+4. Navigate with the D-pad, launch with A, pin with X, tile options with Y, Settings with Menu.
 
 Note: it's a debug-signed APK, which is fine for personal sideloading.
 
@@ -67,7 +87,7 @@ If `gradle/wrapper/gradle-wrapper.jar` is missing from your clone, either
 open the project in Android Studio (it supplies Gradle) or run
 `gradle wrapper` once with a local Gradle install, then use `./gradlew`.
 
-No external dependencies — plain Android Views (GridView), single-module
+No external dependencies — plain Android Views, single-module
 Kotlin project, minSdk 26, targetSdk 34.
 
 ## Project layout
@@ -92,11 +112,25 @@ Settings → "Screen filter & FSR-style sharpening (launcher only)":
 - Filters: None, Vivid, Warm, Cool, Grayscale, CRT/Scanlines,
   Sharpen (FSR-style) — applied to this launcher's wallpaper and tiles via
   RenderEffect/ColorMatrix (Android 12+; wallpaper color-filter fallback on
-  older versions), plus a sharpening-strength slider and a launcher
-  render-scale slider (80–120%).
+  older versions), plus a sharpening-strength slider. (The old launcher
+  render-scale slider was removed in v1.2.1 — it made the UI look zoomed.)
 - **This is not system-wide AMD FSR upscaling.** A normal Android launcher
   cannot upscale or filter inside other apps/games without root/privileged
   access, and this app does not claim to. For actual FSR in games, enable it
   in the game's own graphics settings or in your streaming app
   (Xbox Cloud Gaming / GeForce NOW / Steam Link) — Settings includes
   shortcut buttons to open those apps (or their web versions) to do so.
+
+## v1.2.1 fix
+- Removed whole-UI render scale and tile focus zoom; D-pad uses a simple
+  manual selection ring that scrolls into view. One-time pref reset:
+  render scale 100%, columns at least 5, tile size capped at Medium.
+
+- **Screen size** (Settings → Layout): 16:9 (default), 16:10, 4:3, or
+  Fill screen (Auto). Non-fill sizes are letterboxed/centered, never zoomed.
+- **Check for updates** (Settings → Updates): checks GitHub releases and
+  offers the APK download when a newer version exists.
+
+## v1.3
+- Xbox Series X style home: profile/gamertag header, large hero tile
+  ("Jump back in"), cover-tile rows, green selection ring.

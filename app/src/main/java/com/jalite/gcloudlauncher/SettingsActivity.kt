@@ -1,6 +1,7 @@
 package com.jalite.gcloudlauncher
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -78,8 +79,12 @@ class SettingsActivity : Activity() {
         }
 
         header("Layout")
+        rowButton("Screen size: ${Prefs.SCREEN_SIZES[Prefs.screenSize(this)]}   (tap to change)") {
+            Prefs.setScreenSize(this, (Prefs.screenSize(this) + 1) % Prefs.SCREEN_SIZES.size)
+            rebuild()
+        }
         rowButton("Grid columns: ${Prefs.columns(this)}   (tap to change)") {
-            val next = if (Prefs.columns(this) >= 10) 3 else Prefs.columns(this) + 1
+            val next = if (Prefs.columns(this) >= 10) 5 else Prefs.columns(this) + 1
             Prefs.setColumns(this, next); rebuild()
         }
         val tileNames = listOf("Small", "Medium", "Large")
@@ -208,22 +213,6 @@ class SettingsActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) { rebuild() }
             })
         })
-        container.addView(TextView(this).apply {
-            text = "Launcher render scale: ${FilterPrefs.renderScale(this@SettingsActivity)}%"
-            textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, 0)
-        })
-        container.addView(SeekBar(this).apply {
-            max = 40; progress = FilterPrefs.renderScale(this@SettingsActivity) - 80
-            isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(-1, dp(48))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) FilterPrefs.setRenderScale(this@SettingsActivity, p + 80)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { rebuild() }
-            })
-        })
         rowButton("Open Xbox Cloud Gaming settings (app/web)") {
             openAppOrUrl("com.microsoft.xboxone.smartglass", "https://www.xbox.com/play")
         }
@@ -259,11 +248,78 @@ class SettingsActivity : Activity() {
             })
         }
 
+        header("Updates")
+        rowButton("Check for updates") { checkForUpdates() }
+
         header("Done")
         rowButton("Back to home screen") { finish() }
         container.post {
             (container.getChildAt(1) as? View)?.requestFocus()
         }
+    }
+
+    // Check GitHub releases for a newer Jalite Launcher (background thread).
+    private fun checkForUpdates() {
+        Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                val conn = java.net.URL(
+                    "https://api.github.com/repos/mrjalite/gcloud-launcher/releases/latest"
+                ).openConnection() as java.net.HttpURLConnection
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                conn.setRequestProperty("User-Agent", "JaliteLauncher")
+                conn.connectTimeout = 10000; conn.readTimeout = 10000
+                val body = conn.inputStream.bufferedReader().readText()
+                val tag = Regex("\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"")
+                    .find(body)?.groupValues?.get(1) ?: ""
+                val apkUrl = Regex("\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.apk)\"")
+                    .find(body)?.groupValues?.get(1)
+                val pageUrl = Regex("\"html_url\"\\s*:\\s*\"([^\"]+/releases/tag/[^\"]+)\"")
+                    .find(body)?.groupValues?.get(1)
+                    ?: "https://github.com/mrjalite/gcloud-launcher/releases"
+                val current = try {
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                } catch (e: Exception) { "0" }
+                runOnUiThread {
+                    if (tag.isNotEmpty() && isNewer(tag, current)) {
+                        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Update available: v$tag")
+                            .setMessage("You're on v$current. Download the new APK?")
+                            .setPositiveButton("Download") { _, _ ->
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW,
+                                        Uri.parse(apkUrl ?: pageUrl)))
+                                } catch (e: Exception) {
+                                    Toast.makeText(this, "Couldn't open download",
+                                        Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .setNegativeButton("Later", null)
+                            .show()
+                    } else {
+                        Toast.makeText(this,
+                            "You're up to date (v$current)", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this,
+                        "Couldn't check for updates — no network?",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun isNewer(latest: String, current: String): Boolean {
+        fun parts(v: String) = v.trim().trimStart('v')
+            .split('.').map { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+        val a = parts(latest); val b = parts(current)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
     }
 
     private fun openAppOrUrl(pkg: String, url: String) {
