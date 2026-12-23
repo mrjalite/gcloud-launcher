@@ -165,12 +165,15 @@ class MainActivity : Activity() {
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.TOP or Gravity.START
             layoutParams = FrameLayout.LayoutParams(-1, -1)
             setPadding(dp(36), dp(20), dp(36), dp(16))
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+            minimumHeight = dp(56)
         }
         // Xbox Series X style profile block: avatar circle + gamertag
         val avatar = TextView(this).apply {
@@ -187,6 +190,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            minimumWidth = dp(160)
         }
         titleBox.addView(TextView(this).apply {
             text = "Jalite"; textSize = 24f; setTextColor(Color.WHITE)
@@ -202,6 +206,7 @@ class MainActivity : Activity() {
             setPadding(0, 0, dp(18), 0)
         }
         clock = TextView(this).apply {
+            text = SimpleDateFormat("EEE MMM d   h:mm a", Locale.US).format(Date())
             textSize = 20f; setTextColor(0xFFCCCCCC.toInt()); gravity = Gravity.END
             setPadding(0, 0, dp(18), 0)
         }
@@ -220,11 +225,14 @@ class MainActivity : Activity() {
 
         scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+            isFillViewport = true
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
         scrollContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.TOP or Gravity.START
+            layoutParams = FrameLayout.LayoutParams(-1, -2)
             setPadding(0, dp(6), 0, dp(24))
         }
         scroll.addView(scrollContent)
@@ -234,6 +242,7 @@ class MainActivity : Activity() {
             text = "D-pad / stick move  •  A launch  •  X pin favorite  •  Y tile options  •  Menu Settings"
             textSize = 13f; setTextColor(0xFF999999.toInt()); gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
         column.addView(hint)
         columnView = column
@@ -296,22 +305,38 @@ class MainActivity : Activity() {
     // Fit the UI column into the chosen aspect (16:9 default), centered
     // with letterbox bars — never scaled/zoomed. Fill = whole screen.
     private fun applyScreenSize() {
+        // Use the measured window size when available; displayMetrics can
+        // report portrait/zero values before layout on some devices, which
+        // previously could shrink/center the whole UI column.
         val dm = resources.displayMetrics
-        val sw = dm.widthPixels; val sh = dm.heightPixels
+        val sw = if (::root.isInitialized && root.width > 0) root.width else dm.widthPixels
+        val sh = if (::root.isInitialized && root.height > 0) root.height else dm.heightPixels
+        if (sw <= 0 || sh <= 0) {
+            columnView.layoutParams = FrameLayout.LayoutParams(-1, -1)
+            contentWidthPx = dm.widthPixels
+            return
+        }
         val ratio = when (Prefs.screenSize(this)) {
             1 -> 16f / 10f
             2 -> 4f / 3f
             3 -> null
             else -> 16f / 9f
         }
-        val (w, h) = if (ratio == null) sw to sh else {
+        val screenRatio = sw.toFloat() / sh.toFloat()
+        if (ratio == null || kotlin.math.abs(screenRatio - ratio) < 0.02f) {
+            // Fill, or chosen aspect matches the panel (16:9 on G Cloud):
+            // plain full-screen, header pinned to the top.
+            contentWidthPx = sw
+            columnView.layoutParams = FrameLayout.LayoutParams(-1, -1)
+        } else {
             var cw = sw; var ch = (sw / ratio).toInt()
             if (ch > sh) { ch = sh; cw = (sh * ratio).toInt() }
-            cw to ch
-        }
-        contentWidthPx = w
-        columnView.layoutParams = FrameLayout.LayoutParams(w, h).apply {
-            gravity = Gravity.CENTER
+            // Defensive floor: never let the UI column collapse.
+            cw = cw.coerceAtLeast(sw / 2); ch = ch.coerceAtLeast(sh / 2)
+            contentWidthPx = cw
+            columnView.layoutParams = FrameLayout.LayoutParams(cw, ch).apply {
+                gravity = Gravity.CENTER
+            }
         }
         columnView.scaleX = 1f; columnView.scaleY = 1f
         columnView.requestLayout()
@@ -331,7 +356,32 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        try { refreshInner() } catch (e: Exception) {
+            // Never leave a blank home: fall back to cloud tiles.
+            try {
+                if (rows.isEmpty()) {
+                    scrollContent.removeAllViews(); rows.clear()
+                    addSection("Cloud Gaming", fallbackCloud())
+                    focusRow = 0; focusCol = 0; settingsSelected = false
+                    applySelection()
+                }
+            } catch (e2: Exception) { /* keep header visible at minimum */ }
+        }
+    }
+
+    private fun fallbackCloud() = listOf(
+        Entry("Xbox Cloud Gaming", "com.microsoft.xboxone.smartglass",
+            "https://www.xbox.com/play", null, cloud = true),
+        Entry("GeForce NOW", "com.nvidia.geforcenow",
+            "https://play.geforcenow.com", null, cloud = true),
+        Entry("Steam Link", "com.valvesoftware.steamlink",
+            "https://store.steampowered.com/steamlink", null, cloud = true)
+    )
+
+    private fun refreshInner() {
         applyScreenSize()
+        // Re-apply once the window is measured (first resume can run pre-layout).
+        root.post { applyScreenSize() }
         // v1.4 home layout: Showcase gets wider side margins so more
         // wallpaper shows around the tiles.
         val sidePad = when (Prefs.homeLayout(this)) { 2 -> dp(64); 1 -> dp(28); else -> dp(36) }
@@ -371,7 +421,8 @@ class MainActivity : Activity() {
         applyFilter()
         updateSettingsButton()
 
-        val (cloud, apps) = loadEntries()
+        val (cloud, apps) = try { loadEntries() }
+            catch (e: Exception) { fallbackCloud() to emptyList() }
         val byKey = (cloud + apps).associateBy { it.key }
         val favorites = LibraryPrefs.favorites(this).mapNotNull { byKey[it] }
         val recent = LibraryPrefs.recent(this).mapNotNull { byKey[it] }
@@ -385,7 +436,8 @@ class MainActivity : Activity() {
         if (favorites.isNotEmpty()) addSection("★ Favorites", favorites)
         if (recent.isNotEmpty()) addSection("Recently Played", recent)
         if (cloud.isNotEmpty()) addSection("Cloud Gaming", cloud)
-        addSection("All Apps", apps)
+        if (apps.isNotEmpty()) addSection("All Apps", apps)
+        if (rows.isEmpty()) addSection("Cloud Gaming", fallbackCloud())
 
         // v1.2.1: manual selection model (no Android view focus at all).
         // Restore selection to the same tile after returning from an app

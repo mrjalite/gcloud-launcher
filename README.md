@@ -4,6 +4,12 @@ A simple Xbox-themed game launcher for the Logitech G Cloud (works on any
 Android device). Black dashboard, Xbox green (#107C10) accent, big tiles,
 full D-pad / controller navigation.
 
+## v1.4.1 — blank-home fix
+- Fixes home showing only wallpaper + centered avatar/battery/Wi-Fi with
+  no tiles: header is pinned to the top with explicit sizing, screen-size
+  letterboxing uses the measured window (16:9 = full screen on G Cloud),
+  and home can never render blank — cloud tiles are the fallback.
+
 ## Features (v1.2)
 - **Favorites + Recently Played** — sections at the top of home. **X** on a
   tile pins/unpins it (★ badge); **Y** (or long-press) opens tile options.
