@@ -6,6 +6,11 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
+internal fun normalizeSortIndex(index: Int): Int = index.coerceIn(0, 2)
+
+internal fun updatedRecentEntries(recent: List<String>, key: String): List<String> =
+    (listOf(key) + recent.filterNot { it == key }).take(10)
+
 object Prefs {
     private fun sp(c: Context): SharedPreferences =
         c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
@@ -50,8 +55,8 @@ object Prefs {
     fun showCloud(c: Context) = sp(c).getBoolean("cloud", true)
     fun setShowCloud(c: Context, v: Boolean) = sp(c).edit().putBoolean("cloud", v).apply()
 
-    fun sort(c: Context) = sp(c).getInt("sort", 0).coerceIn(0, 2) // 0 A-Z, 1 Z-A, 2 recent install
-    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", v.coerceIn(0, 2)).apply()
+    fun sort(c: Context) = normalizeSortIndex(sp(c).getInt("sort", 0)) // 0 A-Z, 1 Z-A, 2 recent install
+    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", normalizeSortIndex(v)).apply()
 
     fun wallpaperIdx(c: Context) = sp(c).getInt("wallpaper", 0)
     fun setWallpaperIdx(c: Context, v: Int) =
@@ -183,8 +188,7 @@ object LibraryPrefs {
     }
     fun recent(c: Context): MutableList<String> = list(c, "recent")
     fun recordLaunch(c: Context, key: String) {
-        val r = recent(c); r.remove(key); r.add(0, key)
-        save(c, "recent", r.take(10))
+        save(c, "recent", updatedRecentEntries(recent(c), key))
     }
     fun coverKeys(c: Context): MutableSet<String> =
         HashSet(sp(c).getStringSet("cover_keys", emptySet()) ?: emptySet())
