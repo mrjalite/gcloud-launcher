@@ -6,11 +6,6 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
-internal fun normalizeSortIndex(index: Int): Int = index.coerceIn(0, 2)
-
-internal fun updatedRecentEntries(recent: List<String>, key: String): List<String> =
-    (listOf(key) + recent.filterNot { it == key }).take(10)
-
 object Prefs {
     private fun sp(c: Context): SharedPreferences =
         c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
@@ -55,12 +50,18 @@ object Prefs {
     fun showCloud(c: Context) = sp(c).getBoolean("cloud", true)
     fun setShowCloud(c: Context, v: Boolean) = sp(c).edit().putBoolean("cloud", v).apply()
 
-    fun sort(c: Context) = normalizeSortIndex(sp(c).getInt("sort", 0)) // 0 A-Z, 1 Z-A, 2 recent install
-    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", normalizeSortIndex(v)).apply()
+    fun sort(c: Context) = sp(c).getInt("sort", 0).coerceIn(0, 2) // 0 A-Z, 1 Z-A, 2 recent install
+    fun setSort(c: Context, v: Int) = sp(c).edit().putInt("sort", v.coerceIn(0, 2)).apply()
 
     fun wallpaperIdx(c: Context) = sp(c).getInt("wallpaper", 0)
+    // NOTE: choosing a built-in index must NOT clear the custom-wallpaper
+    // flag by itself — that silently dropped the user's set wallpaper
+    // (v1.6 bug). Callers that explicitly pick a built-in wallpaper clear
+    // the flag themselves; the custom image file is always kept.
     fun setWallpaperIdx(c: Context, v: Int) =
-        sp(c).edit().putInt("wallpaper", v).putBoolean("custom_wall", false).apply()
+        sp(c).edit().putInt("wallpaper", v).apply()
+    fun hasCustomWallpaperFile(c: Context): Boolean =
+        java.io.File(c.filesDir, "wallpaper.img").exists()
 
     fun useCustomWallpaper(c: Context) = sp(c).getBoolean("custom_wall", false)
     fun setUseCustomWallpaper(c: Context, v: Boolean) =
@@ -155,7 +156,11 @@ object Themes {
         val p = PRESETS[i.coerceIn(0, PRESETS.lastIndex)]
         Prefs.setAccent(c, p.accentIdx)
         Prefs.setWallpaperIdx(c, p.wallpaperIdx)
-        Prefs.setWallpaperType(c, 0) // preset wallpaper is static; show it
+        // Explicit preset choice: built-in wallpaper becomes active, but
+        // the user's custom/downloaded image file + wallpaper TYPE are
+        // preserved (Dynamic image animates the preset gradient; the
+        // custom image can be restored from Settings → Wallpaper).
+        Prefs.setUseCustomWallpaper(c, false)
     }
 }
 
@@ -188,7 +193,8 @@ object LibraryPrefs {
     }
     fun recent(c: Context): MutableList<String> = list(c, "recent")
     fun recordLaunch(c: Context, key: String) {
-        save(c, "recent", updatedRecentEntries(recent(c), key))
+        val r = recent(c); r.remove(key); r.add(0, key)
+        save(c, "recent", r.take(10))
     }
     fun coverKeys(c: Context): MutableSet<String> =
         HashSet(sp(c).getStringSet("cover_keys", emptySet()) ?: emptySet())
@@ -197,4 +203,98 @@ object LibraryPrefs {
         sp(c).edit().putStringSet("cover_keys", s).apply()
     }
     fun hasCover(c: Context, key: String) = key in coverKeys(c)
+}
+
+// --- v1.5: manual tab overrides (Y menu "Move to ...") ---
+// Stored as lines "entryKey=tab" where tab 0=Games 1=Apps 2=System.
+object TabPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    fun overrides(c: Context): MutableMap<String, Int> {
+        val m = mutableMapOf<String, Int>()
+        (sp(c).getString("tab_overrides", "") ?: "").split("\n")
+            .filter { it.contains("=") }
+            .forEach { line ->
+                val k = line.substringBeforeLast("=")
+                val v = line.substringAfterLast("=").toIntOrNull()
+                if (v != null && v in 0..2) m[k] = v
+            }
+        return m
+    }
+    fun overrideFor(c: Context, key: String): Int? = overrides(c)[key]
+    fun setOverride(c: Context, key: String, tab: Int?) {
+        val m = overrides(c)
+        if (tab == null) m.remove(key) else m[key] = tab.coerceIn(0, 2)
+        sp(c).edit().putString("tab_overrides",
+            m.entries.joinToString("\n") { "${it.key}=${it.value}" }).apply()
+    }
+}
+
+// --- v1.5 shared app classification (Main tabs + Settings bulk covers) ---
+object AppClassifier {
+    val EMULATOR_TOKENS = listOf(
+        "retroarch", "dolphin", "ppsspp", "duckstation", "pcsx2", "aethersx2",
+        "nethersx2", "yuzu", "ryujinx", "sudachi", "citra", "lime3ds",
+        "mupen64", "drastic", "melonds", "melon ds", "flycast", "redream",
+        "rpcs3", "vita3k", "winlator", "gamehub", "game hub", "exagear",
+        "mobox", "suyu", "torzu", "azahar", "mandarine", "cemu", "xenia",
+        "shadps4", "emulator", "fpse", "epsxe", "my boy", "pizza boy",
+        "john gba", "john gbc", "snes9x", "bsnes", "mesen", "fceux",
+        "nestopia", "genesis plus", "picodrive", "mame", "finalburn",
+        "desmume", "visualboy", "mgba", "skyline", "egg ns", "damonps2",
+        "bannerlator", "eden emulator"
+    )
+    val CLOUD_GAME_TOKENS = listOf(
+        "xbox", "geforce now", "geforcenow", "steam link", "steamlink",
+        "moonlight", "parsec", "shadow pc", "boosteroid", "amazon luna",
+        "blacknut", "airgpu", "playkey", "remote play", "ps remote", "chiaki"
+    )
+    fun isEmulator(pkg: String, label: String): Boolean {
+        val hay = (pkg + " " + label).lowercase()
+        return EMULATOR_TOKENS.any { it in hay }
+    }
+    fun isCloudGame(pkg: String, label: String): Boolean {
+        val hay = (pkg + " " + label).lowercase()
+        return CLOUD_GAME_TOKENS.any { it in hay }
+    }
+    // tab: 0=Games 1=Apps 2=System. Emulators/cloud always Games;
+    // system flag beats game category so bloat stays separated.
+    fun autoTab(pkg: String, label: String, isSystem: Boolean, isGame: Boolean): Int =
+        when {
+            isEmulator(pkg, label) || isCloudGame(pkg, label) -> 0
+            isSystem -> 2
+            isGame -> 0
+            else -> 1
+        }
+}
+
+// --- v1.5 Settings density + collapsed sections ---
+object SettingsPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    // 0=Comfortable (default), 1=Compact (shrink everything, less scrolling)
+    fun density(c: Context) = sp(c).getInt("settings_density", 0).coerceIn(0, 1)
+    fun setDensity(c: Context, v: Int) =
+        sp(c).edit().putInt("settings_density", v.coerceIn(0, 1)).apply()
+    fun collapsed(c: Context): MutableSet<String> =
+        HashSet(sp(c).getStringSet("settings_collapsed", emptySet()) ?: emptySet())
+    fun toggleCollapsed(c: Context, section: String) {
+        val s = collapsed(c)
+        if (section in s) s.remove(section) else s.add(section)
+        sp(c).edit().putStringSet("settings_collapsed", s).apply()
+    }
+}
+
+// --- v1.5 Show Favorites toggle (default ON; pins always saved) ---
+object FavoritesPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    fun show(c: Context) = sp(c).getBoolean("show_favorites", true)
+    fun setShow(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("show_favorites", v).apply()
+}
+
+// --- v1.8 Show Recently Played toggle (default ON; history always recorded) ---
+object RecentPrefs {
+    private fun sp(c: Context) = c.getSharedPreferences("jalite_launcher", Context.MODE_PRIVATE)
+    fun show(c: Context) = sp(c).getBoolean("show_recent", true)
+    fun setShow(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("show_recent", v).apply()
 }

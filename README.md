@@ -4,6 +4,136 @@ A simple Xbox-themed game launcher for the Logitech G Cloud (works on any
 Android device). Black dashboard, Xbox green (#107C10) accent, big tiles,
 full D-pad / controller navigation.
 
+## v1.8 — Achievements tab + Recently Played toggle
+- **New Achievements tab** (Home | Games | Apps | System | Achievements,
+  LB/RB to switch): achievement cards with the same D-pad selection.
+- **RetroAchievements (official API)**: Settings → Achievements →
+  connect with your RA username + web API key (from
+  retroachievements.org → Settings → Keys). Shows points, true points,
+  softcore points, rank, rich presence/motto, recent RA games with
+  progress %, and recent unlocks. Cached for instant/offline display,
+  auto-refreshes when stale; Y on a card refreshes. The key is stored
+  only in the app's private prefs, masked in UI, disconnect anytime.
+- **TrueAchievements (Xbox)**: TA offers no public API for apps (their
+  data export is Pro-only), so this is an honest profile link plus
+  optional manual TA Score / Ratio / Gamerscore entry, clearly labeled
+  "manual entry" — never scraped, no credentials.
+- **Show Recently Played toggle** (Settings → Home, default on): off
+  hides the Recently Played row; history keeps recording and Jump
+  back in still works, like the Show Favorites toggle.
+- Settings preserved across updates; manifest keeps
+  minSdk 26 / targetSdk 34.
+
+## v1.7.1 — install fix
+- Fixed "built for an older version of Android" install block: the
+  manifest now declares `minSdkVersion 26` / `targetSdkVersion 34`
+  explicitly (the manual build wasn't picking targetSdk up from
+  Gradle, so Android treated the APK as a legacy app). No feature
+  changes; installs as an update and keeps your settings.
+
+## v1.7 — trailer-style home + cleaner Settings
+- **Home screen redesigned to match the Jalite Launcher trailer**:
+  dark cinematic scrim over the wallpaper, clean modern typography,
+  larger "Jump back in" hero tile with accent bar, glassy solid cover
+  tiles with 16dp rounded corners and subtle borders, selected tile
+  gets a green glow ring + elevation lift (no scale/zoom), tab bar is
+  now pills with the selected tab filled accent-green (white ring when
+  D-pad focus is on the tab bar), refined header (bigger avatar,
+  medium-weight gamertag, pill Settings button), clean caps section
+  labels, pill badges, footer vignette + button hints kept.
+- **Settings redesigned as clean cards**: each section is a rounded
+  card with a caps accent header, rounded rows with a clear accent
+  focus ring for D-pad navigation, accent-tinted sliders/checkboxes,
+  "Settings" title hierarchy. Compact mode and collapsible sections
+  still work; no overlapping/duplicated rows.
+- No features removed: tabs/move apps, solid + online cover art with
+  editable search title, dynamic wallpapers / Dynamic image keeping
+  your wallpaper, profile avatars/upload/gamertag, horizontal battery,
+  favorites toggle, Check for updates, and settings preserved across
+  updates all carry over.
+
+## v1.6 — profile pictures + avatar library
+- **Uploadable profile picture**: tap your picture/gamertag in the home
+  header, or Settings → Profile → Change profile picture. Upload any
+  photo (center-cropped to a circle, saved in the app, persists across
+  updates/reboots), pick a built-in avatar, or reset to the J monogram.
+- **Built-in avatar library (22)**: original creatures drawn in code —
+  Fantasy (dragon, wizard, elf, knight, phoenix, unicorn, goblin,
+  fairy), Sci-Fi (robot, alien, astronaut, cyborg, star pilot, android
+  cat), Action/Adventure (ninja, pirate, superhero, explorer, viking,
+  cowboy), Gaming (controller ghost, pixel hero). Category sections,
+  D-pad navigable picker, A/tap selects.
+- **Editable gamertag** in Settings → Profile (default Jalite), shown
+  next to your picture; the J monogram uses its first letter.
+
+- **Header status higher**: battery/Wi-Fi/clock/date moved up to the
+  top of the header, above the avatar/gamertag baseline.
+
+- **Horizontal battery icon**: landscape outline with cap on the
+  right, fill proportional to charge (fills charging, depletes
+  draining), green >50% / yellow 20–50% / red <20%, bolt + pulsing
+  fill while charging, % text beside it. Status cluster shrunk
+  slightly (clock/date/Wi-Fi/battery) and moved higher.
+
+- **Cover search title editable**: Y → Get cover art online opens a
+  dialog with the search title prefilled — edit it and re-search in
+  place when a result is wrong (e.g. Microsoft Edge vs Mirror's
+  Edge). Exact title matches rank first, App Store artwork ranks
+  ahead of Steam for non-game apps, candidates show their source.
+
+- **Fix: Dynamic image keeps your wallpaper** — wallpaper type is now
+  an explicit chooser (Static / Dynamic / Dynamic image — animate MY
+  wallpaper); switching to Dynamic image preserves your set
+  custom/downloaded wallpaper and animates that image, never resets
+  to a built-in. Saved custom wallpaper can be restored from
+  Settings → Wallpaper after a theme/built-in change.
+- **Settings preserved across updates** — all preferences (wallpaper
+  type/image, dynamic style/speed/intensity, theme/accent, layout,
+  columns/tile size, favorites, recent, custom covers, tab moves,
+  hidden apps, compact Settings, Show Favorites, profile
+  picture/avatar/gamertag, music, filters, screen size) and
+  internal files (covers, wallpaper, profile photo) survive update
+  installs. Migrations run once only; defaults apply only when a
+  setting was never set.
+
+## v1.5 — solid tiles, Xbox tabs, online cover art
+- **Solid filled tiles** in every layout (Normal/Compact/Showcase):
+  custom cover > app banner crop-fill > icon artwork filling the tile
+  over an opaque gradient, readable title scrim. No transparent tiles.
+- **Xbox-style tabs: Home | Games | Apps | System.** LB/RB switch tabs,
+  D-pad up from the top row reaches the tab bar (up again = Settings),
+  down returns to tiles, tap a tab to jump. Home keeps hero/Favorites/
+  Recently Played/Cloud. Games holds games + emulators (EMULATOR badge)
+  + cloud gaming. Apps holds regular user apps. System holds system
+  apps only, still launchable.
+- Classification: known emulator/cloud-gaming names first, then system
+  flag, then Android game category, else Apps. **Y on any tile shows its
+  current tab and Move to Games / Apps / System / Reset to auto** —
+  manual moves persist and override automatic sorting.
+- **Get cover art online** (Y menu): searches Steam store art +
+  App Store artwork by title (no API key), picker with up to 6 covers,
+  tap/A applies and persists; reset option remains. No results offers
+  paste-URL / photo picker. Settings → **Fetch missing cover art**
+  bulk-fetches Games-tab titles without covers (progress, cancel,
+  skips failures, polite rate limit).
+- **Footer vignette + Xbox button hints**: dark gradient fade at the
+  bottom behind a hint bar with D-pad/LB/RB/A/X/Y/Menu symbols.
+- **Branded cloud covers**: Xbox Cloud Gaming, GeForce NOW, and Steam
+  Link always have solid built-in branded cover art (drawn, no asset
+  files), installed app or web shortcut.
+- **Show Favorites toggle** in Settings (default on): off hides the
+  Favorites row on Home; pins stay saved and X still works.
+- **Compact Settings**: Settings size toggle at the top (Comfortable /
+  Compact). Compact shrinks rows/text, hidden-apps becomes a two-column
+  checklist, and section headers collapse/expand (state remembered).
+
+## v1.4.2 — squeezed-strip fix
+- Letterbox column resizing removed entirely: home UI is always full
+  window width/height, header horizontal on top, hero + tiles below.
+  Screen size setting (16:9 default) is saved but no longer resizes,
+  centers, or squeezes the layout. Settings rows no longer overlap
+  (wrap-height buttons, guarded rebuild).
+
 ## v1.4.1 — blank-home fix
 - Fixes home showing only wallpaper + centered avatar/battery/Wi-Fi with
   no tiles: header is pinned to the top with explicit sizing, screen-size
